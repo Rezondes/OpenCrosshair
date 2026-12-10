@@ -10,7 +10,7 @@ use crate::{render, system};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, pos2, vec2};
 
 impl App {
-    fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
+    pub(super) fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
         ui.label(label);
         let listening = self.binding.as_ref().is_some_and(|(b, _)| *b == target);
         let text = if listening { t("Press keys... (Esc or click cancels)", "Tasten drücken... (Esc oder Klick bricht ab)").to_string() } else { input::hotkey_name(key) };
@@ -19,7 +19,7 @@ impl App {
         let text = if others.is_empty() { RichText::new(text) } else { RichText::new(text).color(theme::WARNING) };
         let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), text);
         let resp = ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0)));
-        let resp = if others.is_empty() { resp } else { resp.on_hover_text(format!("{} {}", t("Also:", "Auch:"), bind_names(&others))) };
+        let resp = if others.is_empty() { resp } else { resp.on_hover_text(format!("{} {}", t("Also:", "Auch:"), self.bind_names(&others))) };
         if resp.clicked() {
             self.binding = Some((target, Capture::new()));
         }
@@ -195,6 +195,7 @@ impl App {
                     self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
             });
+            hint(ui, t("Each profile can also have a key of its own that switches straight to it, on its card on the Crosshair tab.", "Jedes Profil kann außerdem eine eigene Taste haben, die direkt dorthin wechselt, auf seiner Karte im Tab Crosshair."));
         });
         card_full(ui, |ui| {
             ui.label(theme::section_title(t("Lenses", "Lupen")));
@@ -753,11 +754,19 @@ pub(super) fn bind_name(b: Bind) -> String {
         Bind::Fire => t("Fire", "Schießen").into(),
         Bind::ToggleSonar => t("Sonar on / off", "Sonar ein / aus").into(),
         Bind::ToggleHideFromCapture => t("Hide from recordings on / off", "In Aufnahmen ausblenden ein / aus").into(),
+        Bind::Profile(i) => format!("{} {}", t("Profile", "Profil"), i + 1),
     }
 }
 
-pub(super) fn bind_names(binds: &[Bind]) -> String {
-    binds.iter().map(|&b| bind_name(b)).collect::<Vec<_>>().join(", ")
+impl App {
+    /// The names of `binds`, profile keys by their profile's name.
+    pub(super) fn bind_names(&self, binds: &[Bind]) -> String {
+        let name = |b: Bind| match b {
+            Bind::Profile(i) if i < self.profile_names.len() => format!("{} \"{}\"", t("Profile", "Profil"), self.profile_names[i]),
+            b => bind_name(b),
+        };
+        binds.iter().map(|&b| name(b)).collect::<Vec<_>>().join(", ")
+    }
 }
 
 fn hint(ui: &mut Ui, text: &str) {

@@ -1,6 +1,5 @@
 //! Window chrome: own title bar, resize edges, tab bar and toast.
 
-use super::pages::bind_names;
 use super::{App, Tab, set_key};
 use crate::config::Config;
 use crate::input;
@@ -188,7 +187,7 @@ impl App {
     /// unanswered after CLASH_DURATION.
     pub(super) fn clash_notice(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         let Some((bind, previous, raised)) = self.clash else { return };
-        let others = bind.sharing(&cfg.hotkeys());
+        let others = bind.sharing(&cfg.binds());
         if others.is_empty() || self.binding.is_some() || raised.elapsed() >= CLASH_DURATION {
             self.clash = None;
             return;
@@ -200,7 +199,7 @@ impl App {
                 ui.set_max_width(420.0);
                 ui.horizontal(|ui| {
                     ui.label(theme::icon_text(icon::KEYBOARD, 15.0).color(theme::WARNING));
-                    ui.label(format!("{key} {} {}.", t("also does:", "macht auch:"), bind_names(&others)));
+                    ui.label(format!("{key} {} {}.", t("also does:", "macht auch:"), self.bind_names(&others)));
                 });
                 ui.add_space(theme::SP_1);
                 ui.horizontal(|ui| {

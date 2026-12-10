@@ -22,6 +22,7 @@ impl App {
                 let mut c = cfg.crosshair().clone();
                 c.name.push_str(t(" copy", " Kopie"));
                 c.games.clear();
+                c.hotkey = Default::default();
                 cfg.insert_profile(cfg.active + 1, c);
             }
             ui.menu_button((theme::icon_text(icon::LIBRARY, theme::ICON_SIZE), RichText::new(t("Template", "Vorlage"))), |ui| {

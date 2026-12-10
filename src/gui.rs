@@ -44,8 +44,10 @@ pub struct App {
     logo: Option<(u32, TextureHandle)>,
     center_guides: bool,
     binding: Option<(Bind, Capture)>,
-    /// Every key as this frame started, in `Bind::ALL` order, to mark shared ones.
-    bound: [Hotkey; Bind::ALL.len()],
+    /// Every binding as this frame started (`Config::binds`), to mark shared keys.
+    bound: Vec<(Bind, Hotkey)>,
+    /// The profile names as this frame started, to name profile keys.
+    profile_names: Vec<String>,
     /// A key just bound that another action uses too, the key it had before, and when.
     clash: Option<(Bind, Hotkey, Instant)>,
     /// Profile the delete confirmation is open for. Fixed when it opens, so a
@@ -94,7 +96,8 @@ impl App {
             logo: None,
             center_guides: true,
             binding: None,
-            bound: cfg.hotkeys(),
+            bound: cfg.binds(),
+            profile_names: Vec::new(),
             clash: None,
             confirm_delete: None,
             profile_filter: String::new(),
@@ -171,6 +174,11 @@ impl App {
         }
         let Some((target, capture)) = &mut self.binding else { return };
         let target = *target;
+        // The profile whose key is being bound was deleted meanwhile (undo).
+        if let Bind::Profile(i) = target && i >= cfg.profiles.len() {
+            self.binding = None;
+            return;
+        }
         let key = match capture.poll() {
             Captured::Pending => return,
             Captured::Cancelled => {
@@ -182,7 +190,7 @@ impl App {
         self.binding = None;
         let previous = *cfg.hotkey_mut(target);
         set_key(cfg, target, key);
-        self.clash = (!target.sharing(&cfg.hotkeys()).is_empty()).then_some((target, previous, Instant::now()));
+        self.clash = (!target.sharing(&cfg.binds()).is_empty()).then_some((target, previous, Instant::now()));
     }
 
 }
@@ -240,7 +248,8 @@ impl eframe::App for App {
         }
         let mut cfg = before.clone();
         self.poll_binding(&mut cfg, ctx.input(|i| i.viewport().focused.unwrap_or(true)));
-        self.bound = cfg.hotkeys();
+        self.bound = cfg.binds();
+        self.profile_names = cfg.profiles.iter().map(|p| p.name.clone()).collect();
         // A focused text field keeps Ctrl+Z for its own text undo; a key being bound takes any
         // combo; the delete confirmation must keep the profile it was opened for.
         if !ctx.text_edit_focused() && self.binding.is_none() && self.confirm_delete.is_none() {

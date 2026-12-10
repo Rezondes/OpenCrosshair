@@ -1,7 +1,7 @@
 //! Crosshair editor and its preview.
 
 use super::{App, card_full, slider};
-use crate::config::{self, Config, Crosshair, DotShape, Hotkeys, ImageLayer, KeyMode, Outline, Rgba};
+use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkeys, ImageLayer, KeyMode, Outline, Rgba};
 use crate::i18n::t;
 use crate::{input, render};
 use crate::theme::{self, icon};
@@ -107,7 +107,7 @@ impl App {
                         ui.horizontal_top(|ui| {
                             ui.vertical(|ui| {
                                 ui.set_width(col);
-                                profile_editor(ui, c, &keys);
+                                self.profile_editor(ui, c, &keys, active);
                                 size_and_position_editor(ui, c);
                                 lines_editor(ui, c, &keys);
                             });
@@ -121,7 +121,7 @@ impl App {
                         });
                     } else {
                         ui.set_max_width(lane);
-                        profile_editor(ui, c, &keys);
+                        self.profile_editor(ui, c, &keys, active);
                         size_and_position_editor(ui, c);
                         lines_editor(ui, c, &keys);
                         dot_and_ring_editor(ui, c);
@@ -280,42 +280,48 @@ fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl Fn
     });
 }
 
-fn profile_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
-    card_full(ui, |ui| {
-    ui.label(theme::section_title(t("Profile", "Profil")));
-    theme::form_grid("profile").show(ui, |ui| {
-        ui.label(t("Name", "Name"));
-        ui.text_edit_singleline(&mut c.name);
-        ui.end_row();
-        ui.label(t("Games", "Spiele")).on_hover_text(t(
-            "This profile turns on by itself when one of these programs comes to the front.",
-            "Dieses Profil wird automatisch aktiv, wenn eines dieser Programme in den Vordergrund kommt.",
-        ));
-        ui.vertical(|ui| games_editor(ui, &mut c.games));
-        ui.end_row();
-        ui.label(t("Cycling", "Durchschalten"));
-        let keys_named = format!("{} / {}", input::hotkey_name(&keys.next_profile), input::hotkey_name(&keys.prev_profile));
-        ui.checkbox(&mut c.skip_cycle, format!("{} ({keys_named})", t("skip", "überspringen"))).on_hover_text(t(
-            "The next and previous profile keys pass this profile by. A game, the tray and this window still switch to it.",
-            "Die Tasten für nächstes und vorheriges Profil lassen dieses Profil aus. Ein Spiel, das Tray und dieses Fenster wechseln trotzdem dorthin.",
-        ));
-        ui.end_row();
-        ui.label(t("Opacity", "Deckkraft"));
-        ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
-        ui.end_row();
-        ui.label(t("While aiming", "Beim Zielen")).on_hover_text(t(
-            "Hides the crosshair while aiming, e.g. when the game shows its own scope. Lenses stay on. The aim key and whether it is held or toggled are set on the Hotkeys tab, the same for all profiles.",
-            "Blendet das Crosshair beim Zielen aus, z. B. wenn das Spiel ein eigenes Visier zeigt. Lupen bleiben an. Die Zielen-Taste und ob sie gehalten oder umgeschaltet wird, stehen im Tab Hotkeys, für alle Profile gleich.",
-        ));
-        let how = match keys.aim_mode {
-            KeyMode::Hold => t("held", "gehalten"),
-            KeyMode::Toggle => t("toggles", "umgeschaltet"),
-        };
-        let label = format!("{} ({} {how})", t("hide", "ausblenden"), input::hotkey_name(&keys.aim));
-        ui.checkbox(&mut c.hide_while_aiming, label);
-        ui.end_row();
-    });
-    });
+impl App {
+    fn profile_editor(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys, i: usize) {
+        card_full(ui, |ui| {
+        ui.label(theme::section_title(t("Profile", "Profil")));
+        theme::form_grid("profile").show(ui, |ui| {
+            ui.label(t("Name", "Name"));
+            ui.text_edit_singleline(&mut c.name);
+            ui.end_row();
+            ui.label(t("Games", "Spiele")).on_hover_text(t(
+                "This profile turns on by itself when one of these programs comes to the front.",
+                "Dieses Profil wird automatisch aktiv, wenn eines dieser Programme in den Vordergrund kommt.",
+            ));
+            ui.vertical(|ui| games_editor(ui, &mut c.games));
+            ui.end_row();
+            ui.label(t("Cycling", "Durchschalten"));
+            let keys_named = format!("{} / {}", input::hotkey_name(&keys.next_profile), input::hotkey_name(&keys.prev_profile));
+            ui.checkbox(&mut c.skip_cycle, format!("{} ({keys_named})", t("skip", "überspringen"))).on_hover_text(t(
+                "The next and previous profile keys pass this profile by. A game, the tray and this window still switch to it.",
+                "Die Tasten für nächstes und vorheriges Profil lassen dieses Profil aus. Ein Spiel, das Tray und dieses Fenster wechseln trotzdem dorthin.",
+            ));
+            ui.end_row();
+            ui.label(t("Opacity", "Deckkraft"));
+            ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
+            ui.end_row();
+            ui.label(t("While aiming", "Beim Zielen")).on_hover_text(t(
+                "Hides the crosshair while aiming, e.g. when the game shows its own scope. Lenses stay on. The aim key and whether it is held or toggled are set on the Hotkeys tab, the same for all profiles.",
+                "Blendet das Crosshair beim Zielen aus, z. B. wenn das Spiel ein eigenes Visier zeigt. Lupen bleiben an. Die Zielen-Taste und ob sie gehalten oder umgeschaltet wird, stehen im Tab Hotkeys, für alle Profile gleich.",
+            ));
+            let how = match keys.aim_mode {
+                KeyMode::Hold => t("held", "gehalten"),
+                KeyMode::Toggle => t("toggles", "umgeschaltet"),
+            };
+            let label = format!("{} ({} {how})", t("hide", "ausblenden"), input::hotkey_name(&keys.aim));
+            ui.checkbox(&mut c.hide_while_aiming, label);
+            ui.end_row();
+        });
+        // Three columns like every key row: label, key, clear.
+        egui::Grid::new("profile_key").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+            self.key_button(ui, t("Key", "Taste"), Bind::Profile(i), &mut c.hotkey);
+        });
+        });
+    }
 }
 
 /// The profile's games: one row per exe to edit or remove, then ways to add one.

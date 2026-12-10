@@ -83,7 +83,7 @@ fn aim_toward(aiming: bool, mode: KeyMode, held: bool, pressed: bool, reset: boo
 fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     let h = st.cfg.hotkeys;
     let (zoom, invert, filter, motion) = (st.cfg.zoom, st.cfg.invert, st.cfg.filter, st.cfg.motion);
-    let all = st.cfg.hotkeys();
+    let all = st.cfg.all_keys();
     // Sample even while suppressed so edges stay correct afterwards.
     keys.sample(&all);
     // Hotkeys also work in the settings window, except while typing there.
@@ -104,6 +104,10 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     }
     if fired(&h.prev_profile) {
         st.switch_profile(st.cfg.cycled_profile(false));
+    }
+    // A profile's own key, after the global ones; with several on one key the first wins.
+    if let Some(i) = st.cfg.profiles.iter().position(|p| fired(&p.hotkey)) {
+        st.switch_profile(i);
     }
     for (i, lens) in [zoom, invert, filter, motion].iter().enumerate() {
         st.lens_on[i] = lens_key(keys, lens, &all, m, &mut st.lens_latched[i], act);
@@ -384,7 +388,7 @@ pub fn run(shared: Arc<Shared>) {
         let sonar_shown = visible && listener.is_some();
         // Aiming hides the crosshair, also the one inside the zoom lens; the lenses stay.
         let (aim, hides) = (cfg.hotkeys.aim, cfg.crosshair().hide_while_aiming);
-        let meant = keys_act && input::matches(&aim, &cfg.hotkeys(), input::Mods::now());
+        let meant = keys_act && input::matches(&aim, &cfg.all_keys(), input::Mods::now());
         let reset = profile_changed || exe_changed || !visible || !hides || aim.key == 0;
         aiming = aim_toward(aiming, cfg.hotkeys.aim_mode, meant && keys.is_down(aim.key), meant && keys.went_down(aim.key), reset);
         let visible = visible && !(hides && aiming);

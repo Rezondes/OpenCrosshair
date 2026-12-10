@@ -712,6 +712,8 @@ pub struct Crosshair {
     pub games: Vec<String>,
     /// The next / previous profile keys pass this profile by. Not shared.
     pub skip_cycle: bool,
+    /// Switches straight to this profile (`Bind::Profile`); unbound by default. Not shared.
+    pub hotkey: Hotkey,
     /// Older configs and codes: every color followed the background. `sanitize` turns
     /// this into each color's own `adaptive` flag and clears it; never written.
     #[serde(skip_serializing)]
@@ -740,6 +742,7 @@ impl Default for Crosshair {
             image: ImageLayer::default(),
             games: Vec::new(),
             skip_cycle: false,
+            hotkey: Hotkey::default(),
             adaptive_color: false,
             hide_while_aiming: false,
             spread: Spread::default(),
@@ -1040,6 +1043,7 @@ impl Default for LensLook {
 /// in `Config::hotkey_mut` and `Config::hotkeys`, its action in `overlay::hotkeys`,
 /// a name in `gui::pages::bind_name` and a row on the Hotkeys tab. Key capture, the
 /// specificity rule for shared keys (`input::matches`) and `Bind::sharing` then cover it.
+/// Each profile's own key is a `Bind::Profile` outside `ALL`, listed by `Config::binds`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bind {
     ToggleCrosshair,
@@ -1066,6 +1070,8 @@ pub enum Bind {
     ToggleSonar,
     /// Switches `Config::hide_from_capture`, saved like a click in the settings window.
     ToggleHideFromCapture,
+    /// Switches to profile `i` (`Crosshair::hotkey`). Not in `ALL`: there is one per profile.
+    Profile(usize),
 }
 
 impl Bind {
@@ -1098,20 +1104,19 @@ impl Bind {
         matches!(self, Bind::Move(_) | Bind::Fire)
     }
 
-    /// The other bindings one press of `self`'s key in `keys` (in `ALL` order, as
-    /// `Config::hotkeys` gives them) also acts on: the same combo, or the same key at all
-    /// when either side reads the key without modifiers. Allowed, only pointed out.
-    /// Unbound keys share nothing; F8 and Ctrl+F8 do not share (see `input::matches`).
-    pub fn sharing(self, keys: &[Hotkey]) -> Vec<Bind> {
+    /// The other bindings one press of `self`'s key in `binds` (as `Config::binds` gives
+    /// them) also acts on: the same combo, or the same key at all when either side reads
+    /// the key without modifiers. Allowed, only pointed out. Unbound keys share nothing;
+    /// F8 and Ctrl+F8 do not share (see `input::matches`). A binding not in `binds` (a
+    /// profile deleted meanwhile) shares nothing.
+    pub fn sharing(self, binds: &[(Bind, Hotkey)]) -> Vec<Bind> {
         // The motion pause keys are read held, whatever the modifiers (overlay::run).
         let loose = |b: Bind| b.ignores_modifiers() || matches!(b, Bind::MotionPause(_));
-        let Some(i) = Bind::ALL.iter().position(|&b| b == self) else { return vec![] };
-        let k = keys[i];
-        Bind::ALL
-            .into_iter()
-            .zip(keys)
-            .filter(|&(b, o)| b != self && k.key != 0 && o.key == k.key && (*o == k || loose(b) || loose(self)))
-            .map(|(b, _)| b)
+        let Some(&(_, k)) = binds.iter().find(|(b, _)| *b == self) else { return vec![] };
+        binds
+            .iter()
+            .filter(|&&(b, o)| b != self && k.key != 0 && o.key == k.key && (o == k || loose(b) || loose(self)))
+            .map(|&(b, _)| b)
             .collect()
     }
 }
@@ -1332,6 +1337,7 @@ impl Crosshair {
         truncate_chars(&mut self.name, 64);
         self.games.truncate(MAX_GAMES);
         self.games.iter_mut().for_each(|g| truncate_chars(g, 260));
+        clamp_key(&mut self.hotkey);
         self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
         self.scale = clamp_to(finite_or(self.scale, 1.0), &SCALE);
@@ -1514,7 +1520,7 @@ impl Crosshair {
     /// The crosshair as it leaves this machine: the game binding and the lens look are personal.
     /// Also applied to whatever comes in.
     pub fn shareable(&self) -> Crosshair {
-        Crosshair { games: Vec::new(), skip_cycle: false, lenses: None, ..self.clone() }
+        Crosshair { games: Vec::new(), skip_cycle: false, hotkey: Hotkey::default(), lenses: None, ..self.clone() }
     }
 
     pub fn to_share_code(&self) -> String {
@@ -1621,7 +1627,20 @@ impl Config {
             Bind::Fire => &mut h.fire,
             Bind::ToggleSonar => &mut h.toggle_sonar,
             Bind::ToggleHideFromCapture => &mut h.toggle_hide_from_capture,
+            // Callers check the index: profiles come and go.
+            Bind::Profile(i) => &mut self.profiles[i].hotkey,
         }
+    }
+
+    /// Every binding with its key: `Bind::ALL` in order, then each profile's own key.
+    pub fn binds(&self) -> Vec<(Bind, Hotkey)> {
+        let profiles = self.profiles.iter().enumerate().map(|(i, p)| (Bind::Profile(i), p.hotkey));
+        Bind::ALL.into_iter().zip(self.hotkeys()).chain(profiles).collect()
+    }
+
+    /// Every key of [`Config::binds`]: what the overlay samples and matches presses against.
+    pub fn all_keys(&self) -> Vec<Hotkey> {
+        self.binds().into_iter().map(|(_, k)| k).collect()
     }
 
     /// Every binding, in `Bind::ALL` order (the overlay reads this every tick, so
@@ -2169,8 +2188,8 @@ mod tests {
 
     #[test]
     fn shareable_drops_only_the_personal_parts() {
-        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], skip_cycle: true, lenses: Some(LensLook::default()), ..Crosshair::default() };
-        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), skip_cycle: false, lenses: None, ..c.clone() });
+        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], skip_cycle: true, hotkey: Hotkey::new(0x70), lenses: Some(LensLook::default()), ..Crosshair::default() };
+        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), skip_cycle: false, hotkey: Hotkey::default(), lenses: None, ..c.clone() });
         let code = Crosshair::from_share_code(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(code, c.shareable(), "nothing personal comes in either");
     }
@@ -2213,7 +2232,12 @@ mod tests {
         cfg.hotkeys.zoom_step = ctrl(0x77); // Ctrl+F8 next to the plain F8 toggle
         cfg.hotkeys.aim = ctrl(0x57); // Ctrl+W, while W moves whatever the modifiers
         cfg.motion_pause.keys[0] = Hotkey::new(0x41); // A, also a movement key
-        let keys = cfg.hotkeys();
+        cfg.add_profile(Crosshair { hotkey: ctrl(0x77), ..Crosshair::default() }); // Ctrl+F8 again
+        let keys = cfg.binds();
+        assert_eq!(Bind::Profile(1).sharing(&keys), vec![Bind::ZoomStep], "a profile key counts too");
+        assert_eq!(Bind::ZoomStep.sharing(&keys), vec![Bind::Profile(1)]);
+        assert!(Bind::Profile(0).sharing(&keys).is_empty(), "unbound");
+        assert!(Bind::Profile(9).sharing(&keys).is_empty(), "a profile gone shares nothing");
         assert_eq!(Bind::Zoom.sharing(&keys), vec![Bind::Filter]);
         assert_eq!(Bind::Filter.sharing(&keys), vec![Bind::Zoom]);
         assert!(Bind::ToggleCrosshair.sharing(&keys).is_empty(), "F8 and Ctrl+F8 fire apart");
