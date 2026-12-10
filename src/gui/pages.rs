@@ -52,27 +52,29 @@ impl App {
         // Edited as one copy, stored back where each part belongs (see Config::set_lenses).
         let mut look = cfg.lenses();
         let wheel = &mut cfg.zoom_wheel;
+        let step = &mut cfg.hotkeys.zoom_step;
         if side_by_side {
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, &mut look, wheel, Bind::Zoom, width);
+                self.lens_card(ui, &mut look, wheel, step, Bind::Zoom, width);
                 ui.add_space(theme::SP_4);
-                self.lens_card(ui, &mut look, wheel, Bind::Invert, width);
+                self.lens_card(ui, &mut look, wheel, step, Bind::Invert, width);
             });
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, &mut look, wheel, Bind::Filter, width);
+                self.lens_card(ui, &mut look, wheel, step, Bind::Filter, width);
                 ui.add_space(theme::SP_4);
                 look_card(ui, &mut look.grade, width);
             });
         } else {
-            self.lens_card(ui, &mut look, wheel, Bind::Zoom, width);
-            self.lens_card(ui, &mut look, wheel, Bind::Invert, width);
-            self.lens_card(ui, &mut look, wheel, Bind::Filter, width);
+            self.lens_card(ui, &mut look, wheel, step, Bind::Zoom, width);
+            self.lens_card(ui, &mut look, wheel, step, Bind::Invert, width);
+            self.lens_card(ui, &mut look, wheel, step, Bind::Filter, width);
             look_card(ui, &mut look.grade, width);
         }
         cfg.set_lenses(look);
     }
 
-    fn lens_card(&mut self, ui: &mut Ui, look: &mut LensLook, zoom_wheel: &mut bool, bind: Bind, width: f32) {
+    /// `step_key` is the zoom step key, shown only on the zoom card.
+    fn lens_card(&mut self, ui: &mut Ui, look: &mut LensLook, zoom_wheel: &mut bool, step_key: &mut Hotkey, bind: Bind, width: f32) {
         ui.vertical(|ui| {
             ui.set_width(width);
             card_full(ui, |ui| {
@@ -86,7 +88,12 @@ impl App {
                 if bind == Bind::Zoom {
                     ui.checkbox(zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
                 }
-                egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key));
+                egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| {
+                    self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key);
+                    if bind == Bind::Zoom {
+                        self.key_button(ui, t("Key for 2x / 4x / 8x", "Taste für 2x / 4x / 8x"), Bind::ZoomStep, step_key);
+                    }
+                });
             });
         });
     }

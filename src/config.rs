@@ -485,10 +485,20 @@ pub enum Bind {
     Zoom,
     Invert,
     Filter,
+    /// Steps the zoom magnification through `ZOOM_STEPS`.
+    ZoomStep,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 7] = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::Zoom, Bind::Invert, Bind::Filter];
+    pub const ALL: [Bind; 8] = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::Zoom, Bind::Invert, Bind::Filter, Bind::ZoomStep];
+}
+
+/// Magnifications the zoom step key cycles through.
+pub const ZOOM_STEPS: [f32; 3] = [2.0, 4.0, 8.0];
+
+/// The step after `factor`: the next larger one, after the largest the first again.
+pub fn next_zoom_step(factor: f32) -> f32 {
+    ZOOM_STEPS.into_iter().find(|&s| s > factor + 0.01).unwrap_or(ZOOM_STEPS[0])
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -498,6 +508,7 @@ pub struct Hotkeys {
     pub next_profile: Hotkey,
     pub prev_profile: Hotkey,
     pub open_settings: Hotkey,
+    pub zoom_step: Hotkey,
 }
 
 impl Default for Hotkeys {
@@ -507,6 +518,7 @@ impl Default for Hotkeys {
             next_profile: Hotkey::new(0x76),     // F7
             prev_profile: Hotkey::new(0x75),     // F6
             open_settings: Hotkey::new(0x78),    // F9
+            zoom_step: Hotkey::default(),
         }
     }
 }
@@ -727,6 +739,7 @@ impl Config {
             Bind::Zoom => &mut self.zoom.key,
             Bind::Invert => &mut self.invert.key,
             Bind::Filter => &mut self.filter.key,
+            Bind::ZoomStep => &mut h.zoom_step,
         }
     }
 
@@ -734,7 +747,7 @@ impl Config {
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
         let h = &self.hotkeys;
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key]
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, h.zoom_step]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -1012,6 +1025,15 @@ mod tests {
         assert_eq!(cfg.zoom.key.key, 0x41 + 4);
         assert_eq!(cfg.invert.key.key, 0x41 + 5);
         assert_eq!(cfg.filter.key.key, 0x41 + 6);
+    }
+
+    #[test]
+    fn zoom_steps_go_up_then_wrap() {
+        assert_eq!(next_zoom_step(1.0), 2.0);
+        assert_eq!(next_zoom_step(2.0), 4.0);
+        assert_eq!(next_zoom_step(3.0), 4.0, "an in-between factor goes to the next step");
+        assert_eq!(next_zoom_step(8.0), 2.0);
+        assert_eq!(next_zoom_step(10.0), 2.0);
     }
 
     #[test]

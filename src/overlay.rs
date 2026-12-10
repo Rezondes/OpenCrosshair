@@ -76,6 +76,12 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
     lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
     lens_key(keys, &filter, &all, m, &mut st.filter_on, act);
+    if fired(&h.zoom_step) {
+        let mut look = st.cfg.lenses();
+        look.zoom.factor = config::next_zoom_step(look.zoom.factor);
+        st.cfg.set_lenses(look);
+        st.mark_changed();
+    }
     let notches = input::wheel::take_notches();
     if notches != 0 {
         let mut look = st.cfg.lenses();

@@ -13,7 +13,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
 - Three lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
-  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp)
+  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; a key of its own steps it through 2x, 4x and 8x; smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp)
   - Color inversion
   - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten, color vision aids, Highlight red) plus auto contrast, contrast, brightness, mid tones, saturation, sharpness, a color vision aid (protan, deutan, tritan) and a hue highlight that keeps one hue vivid and grays out the rest
 - Lenses fade in and out (0 to 300 ms, 80 ms by default)
@@ -56,6 +56,7 @@ Default hotkeys:
 | Next / previous profile | F7 / F6 |
 | Open settings | F9 |
 | Zoom (hold) | Mouse 5 |
+| Zoom steps 2x / 4x / 8x | unbound |
 | Color inversion (toggle) | unbound |
 | Visibility filter (toggle) | unbound |
 
