@@ -631,13 +631,14 @@ impl GpuLens {
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
         let mut c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
         c.hdr_white = self.hdr_white;
+        // Sampled even when nothing is drawn, so auto contrast settles on a still screen too.
+        let samples = if p.filter.is_some() && p.grade.auto_levels { self.renderer.luma_samples(&c, &screen) } else { None };
         let same = self.drawn == Some((c, center, self.renderer.cross_rev));
         if !fresh && same && self.window.shown {
-            return Ok(None);
+            return Ok(samples);
         }
         let target = self.window.place(&self.renderer.dev, center, size)?;
         self.renderer.draw(&c, &screen, &target, size);
-        let samples = if p.filter.is_some() && p.grade.auto_levels { self.renderer.luma_samples(&c, &screen) } else { None };
         unsafe { self.window.swap.Present(0, DXGI_PRESENT(0)).ok()? };
         self.drawn = Some((c, center, self.renderer.cross_rev));
         Ok(samples)

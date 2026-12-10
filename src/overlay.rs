@@ -202,7 +202,8 @@ pub fn run(shared: Arc<Shared>) {
         let zoom = (zoom_on && lenses_allowed).then_some(&look.zoom);
         let invert = (invert_on && lenses_allowed).then_some(&look.invert);
         let filter = (filter_on && lenses_allowed).then_some(&look.filter);
-        input::wheel::set_active(zoom.is_some() && cfg.zoom_wheel);
+        // Not in the settings window: its sliders need the wheel.
+        input::wheel::set_active(zoom.is_some() && cfg.zoom_wheel && !settings_focused);
         let on = Pipeline { zoom, invert, filter, grade: look.grade, levels, opacity: 1.0 };
         fade = fade_toward(fade, !on.is_empty(), last_tick.elapsed().as_secs_f32(), cfg.lens_fade_ms);
         last_tick = Instant::now();
@@ -235,6 +236,8 @@ pub fn run(shared: Arc<Shared>) {
             if let Some(px) = adapt_capture.grab((center.0 + c.offset_x, center.1 + c.offset_y), (side, side)) {
                 let samples = render::luma_samples(px, (side, side), (side / 2, side / 2), 2);
                 let bg = samples.iter().map(|&v| v as f32).sum::<f32>() / samples.len().max(1) as f32 / 255.0;
+                // An inversion lens shows the background inverted; the crosshair sits on top of that.
+                let bg = if pipeline.invert.is_some() { 1.0 - bg } else { bg };
                 let [r, g, b, _] = c.main_color();
                 let want = render::prefer_inverted(inverted, render::luma([r, g, b]) as f32 / 255.0, bg);
                 if want != inverted {
@@ -274,7 +277,9 @@ pub fn run(shared: Arc<Shared>) {
         let sizes = pipeline.sizes(max_half);
         let smooth = |levels: &mut (f32, f32), mut samples: Vec<u8>| {
             let (lo, hi) = render::levels(&mut samples);
-            *levels = (levels.0 + (lo - levels.0) * 0.15, levels.1 + (hi - levels.1) * 0.15);
+            // Settles once within half an 8-bit step, so a still screen stops redrawing.
+            let ease = |now: f32, to: f32| if (to - now).abs() < 0.002 { now } else { now + (to - now) * 0.15 };
+            *levels = (ease(levels.0, lo), ease(levels.1, hi));
         };
 
         if let Some(g) = &mut gpu {

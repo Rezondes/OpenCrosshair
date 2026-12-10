@@ -199,6 +199,7 @@ pub mod wheel {
     use std::sync::Once;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, WH_MOUSE_LL, WM_MOUSEWHEEL};
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -222,7 +223,10 @@ pub mod wheel {
         if on {
             START.call_once(|| {
                 std::thread::spawn(|| unsafe {
-                    SetWindowsHookExW(WH_MOUSE_LL, Some(hook), std::ptr::null_mut(), 0);
+                    if SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0).is_null() {
+                        eprintln!("mouse wheel hook refused; the wheel will not zoom");
+                        return;
+                    }
                     let mut msg: MSG = std::mem::zeroed();
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
                 });
@@ -239,6 +243,21 @@ pub mod wheel {
         DELTA.fetch_sub(notches * 120, Ordering::Relaxed);
         notches
     }
+    /// Sends a real wheel notch through Windows; the program in front never sees it.
+    #[test]
+    #[ignore = "injects mouse input"]
+    fn the_hook_catches_a_wheel_notch() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput};
+        set_active(true);
+        std::thread::sleep(std::time::Duration::from_millis(200)); // hook thread starts
+        DELTA.store(0, Ordering::Relaxed);
+        let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: 120, dwFlags: MOUSEEVENTF_WHEEL, ..unsafe { std::mem::zeroed() } } } };
+        unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        set_active(false);
+        assert_eq!(take_notches(), 1);
+    }
+
     #[test]
     fn partial_notches_carry_over() {
         DELTA.store(250, Ordering::Relaxed);
