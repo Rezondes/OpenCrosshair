@@ -525,6 +525,19 @@ impl Config {
         self.active = self.profiles.len() - 1;
     }
 
+    /// Removes profile `i` (never the last one) and keeps the same profile active,
+    /// or its neighbour when `i` was the active one.
+    pub fn remove_profile(&mut self, i: usize) {
+        if self.profiles.len() <= 1 || i >= self.profiles.len() {
+            return;
+        }
+        self.profiles.remove(i);
+        if self.active > i {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.profiles.len() - 1);
+    }
+
     pub fn crosshair(&self) -> &Crosshair {
         &self.profiles[self.active]
     }
@@ -648,6 +661,21 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn removing_a_profile_keeps_the_active_one_selected() {
+        let mut cfg = Config::default();
+        for n in ["B", "C"] {
+            cfg.add_profile(Crosshair { name: n.into(), ..Crosshair::default() });
+        }
+        cfg.active = 2; // "C"
+        cfg.remove_profile(0);
+        assert_eq!(cfg.crosshair().name, "C", "removing one before it keeps C active");
+        cfg.remove_profile(1); // C itself
+        assert_eq!(cfg.crosshair().name, "B");
+        cfg.remove_profile(0);
+        assert_eq!(cfg.profiles.len(), 1, "the last profile stays");
     }
 
     #[test]

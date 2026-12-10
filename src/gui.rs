@@ -38,7 +38,9 @@ pub struct App {
     icon: Option<(u32, TextureHandle)>,
     center_guides: bool,
     binding: Option<(Bind, Capture)>,
-    confirm_delete: bool,
+    /// Profile the delete confirmation is open for. Fixed when it opens, so a
+    /// profile switch (F6/F7, tray) meanwhile cannot change what gets deleted.
+    confirm_delete: Option<usize>,
     autostart: Option<bool>,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
@@ -59,7 +61,7 @@ impl App {
             icon: None,
             center_guides: true,
             binding: None,
-            confirm_delete: false,
+            confirm_delete: None,
             autostart: None,
             start_hidden,
         }

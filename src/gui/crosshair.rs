@@ -41,7 +41,7 @@ impl App {
             for i in 0..cfg.profiles.len() {
                 if self.profile_row(ui, cfg, i) {
                     cfg.active = i;
-                    self.confirm_delete = false;
+                    self.confirm_delete = None;
                 }
             }
         });
@@ -49,7 +49,7 @@ impl App {
         let can = cfg.profiles.len() > 1;
         let tip = if can { t("Asks before deleting.", "Fragt vor dem Löschen nach.") } else { t("The last profile cannot be deleted.", "Das letzte Profil kann nicht gelöscht werden.") };
         if ui.add_enabled_ui(can, |ui| theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete profile...", "Profil löschen..."))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-            self.confirm_delete = true;
+            self.confirm_delete = Some(cfg.active);
         }
     }
 
@@ -85,10 +85,11 @@ impl App {
     /// Delete confirmation: the screen dims and the choice sits in the middle, so a
     /// misclick in the sidebar cannot cost a crosshair someone tuned for hours.
     pub(super) fn delete_modal(&mut self, ctx: &egui::Context, cfg: &mut Config) {
-        if !self.confirm_delete {
+        let Some(target) = self.confirm_delete.filter(|&i| i < cfg.profiles.len()) else {
+            self.confirm_delete = None;
             return;
-        }
-        let name = cfg.crosshair().name.clone();
+        };
+        let name = cfg.profiles[target].name.clone();
         let mut delete = false;
         let mut cancel = false;
         let modal = egui::Modal::new(Id::unique("delete_profile"))
@@ -114,12 +115,11 @@ impl App {
             });
         // Escape and a click on the dimmed backdrop cancel.
         if cancel || modal.should_close() {
-            self.confirm_delete = false;
+            self.confirm_delete = None;
         }
-        if delete && cfg.profiles.len() > 1 {
-            cfg.profiles.remove(cfg.active);
-            cfg.active = cfg.active.min(cfg.profiles.len() - 1);
-            self.confirm_delete = false;
+        if delete {
+            cfg.remove_profile(target);
+            self.confirm_delete = None;
             self.ok(format!("\"{name}\" {}", t("deleted.", "gelöscht.")));
         }
     }
