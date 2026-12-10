@@ -24,7 +24,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two
 - The lenses run on the GPU (Desktop Duplication, a Direct3D 11 shader, DirectComposition); where that is unavailable they fall back to the CPU
 - While the "Lenses" tab is open, every lens shape is outlined on the screen
-- Sonar (off by default, General page): arcs around the crosshair light up toward sudden loud sounds such as steps and shots and fade out within about a second, brighter for louder sounds; sensitivity, distance from the center, thickness and color are settable. With a 5.1 or 7.1 output it tells front from back, with stereo only left from right. Sounds from the middle (your own steps and shots, most music) show nothing
+- Sonar (off by default, General page): arcs around the crosshair light up toward sudden loud sounds such as steps and shots and fade out within about a second, brighter for louder sounds; sensitivity, distance from the center, thickness and color are settable. With a 5.1 or 7.1 output it tells front from back, with stereo only left from right. On stereo, sounds from the middle (your own steps and shots, most music) show nothing; on 5.1 or 7.1 they light the arc ahead
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)
 - Start with Windows (starts hidden in the tray)

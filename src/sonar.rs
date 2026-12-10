@@ -75,8 +75,10 @@ const FLOOR: f32 = 1e-6;
 /// soft sounds count again soon after a loud one.
 const RISE: f32 = 1.5;
 const FALL: f32 = 0.3;
-/// How lopsided a sound must be: centered sounds (your own steps and shots, most music)
-/// show nothing.
+/// How lopsided a sound must be: a sound spread evenly over all speakers shows nothing,
+/// and so does a centered one on stereo (your own steps and shots, most music).
+// ponytail: on 5.1 and 7.1 a sound on the front pair alone points ahead, your own shots
+// included; skip the arc ahead there if that turns out to be noise.
 const MIN_SPREAD: f32 = 0.3;
 
 /// Finds sudden loud sounds that come from one side.
@@ -342,9 +344,20 @@ mod tests {
         hits.iter().for_each(|(_, e)| arcs.hit(*e));
         assert!(arcs.alphas()[4] > 0.5 && arcs.alphas().iter().filter(|&&a| a > 0.0).count() == 1, "only the arc below lights");
         // The same layout without a mask, and the side pair of 5.1.
-        assert!(events(8, 0, &[quiet(8), tone(&rear, 0.05)]).iter().all(|(_, e)| e.angle.abs() > 179.0));
+        let hits = events(8, 0, &[quiet(8), tone(&rear, 0.05)]);
+        assert!(!hits.is_empty() && hits.iter().all(|(_, e)| e.angle.abs() > 179.0), "{hits:?}");
         let side = [0.0, 0.0, 0.0, 0.0, 0.0, 0.5];
-        assert!(events(6, 0x60F, &[quiet(6), tone(&side, 0.05)]).iter().all(|(_, e)| (e.angle - 90.0).abs() < 1.0));
+        let hits = events(6, 0x60F, &[quiet(6), tone(&side, 0.05)]);
+        assert!(!hits.is_empty() && hits.iter().all(|(_, e)| (e.angle - 90.0).abs() < 1.0), "{hits:?}");
+    }
+
+    #[test]
+    fn surround_tells_ahead_but_not_an_even_sound() {
+        let front = [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let hits = events(8, 0x63F, &[quiet(8), tone(&front, 0.05)]);
+        assert!(!hits.is_empty() && hits.iter().all(|(_, e)| e.angle.abs() < 1.0), "the front pair points ahead: {hits:?}");
+        let even = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+        assert!(events(8, 0x63F, &[quiet(8), tone(&even, 0.05)]).is_empty(), "all speakers alike: no direction");
     }
 
     #[test]
