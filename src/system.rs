@@ -156,8 +156,8 @@ impl Trouble {
 
 /// The program in front, if the overlay likely fails over it (see [`Trouble`]): its exe
 /// name, or its window title, lowercase, when Windows refuses to name it (a protected
-/// process). Exclusive fullscreen comes first.
-pub fn foreground_trouble() -> Option<(String, Trouble)> {
+/// process), and whether it was named. Exclusive fullscreen comes first.
+pub fn foreground_trouble() -> Option<(String, Trouble, bool)> {
     use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     let hwnd = unsafe { GetForegroundWindow() };
     let mut pid = 0;
@@ -174,12 +174,12 @@ pub fn foreground_trouble() -> Option<(String, Trouble)> {
     } else {
         return None;
     };
-    let name = exe_name(pid).or_else(|| {
-        let mut buf = [0u16; 256];
-        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-        (len > 0).then(|| from_wide(&buf).to_lowercase())
-    })?;
-    Some((name, trouble))
+    if let Some(name) = exe_name(pid) {
+        return Some((name, trouble, true));
+    }
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    (len > 0).then(|| (from_wide(&buf).to_lowercase(), trouble, false))
 }
 
 /// Whether process `pid` runs elevated. One this program may not look into counts too:

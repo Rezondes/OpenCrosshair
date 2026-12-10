@@ -1805,6 +1805,12 @@ impl Config {
             return Err(t("The file is too large for settings.", "Die Datei ist zu groß für Einstellungen.").into());
         }
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        // Every field has a default, so any JSON object would read as a fresh config; one
+        // without profiles (a single crosshair, a wrong file) is no settings file.
+        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if !value["profiles"].as_array().is_some_and(|p| !p.is_empty()) {
+            return Err(t("This is no OpenCrosshair settings file (it has no profiles).", "Das ist keine OpenCrosshair-Einstellungsdatei (sie hat keine Profile).").into());
+        }
         let mut cfg = Self::parse(&bytes).map_err(|e| e.to_string())?;
         cfg.sanitize();
         Ok(cfg)
@@ -1841,7 +1847,7 @@ impl Config {
 }
 
 pub const MAX_PROFILES: usize = 500;
-/// Most programs remembered in `Config::hinted_exes`; later ones are told each start.
+/// Most programs remembered in `Config::hinted_exes`; later ones are not told.
 pub const MAX_HINTED: usize = 200;
 /// Copies of broken configs kept beside it; older ones are removed.
 const BROKEN_KEPT: usize = 5;
@@ -2111,6 +2117,11 @@ mod tests {
         let back = Config::read_file(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(back.as_ref(), Ok(&cfg), "games, own lenses and keys come back");
+        std::fs::write(&path, serde_json::to_vec(&Crosshair::default()).unwrap()).unwrap();
+        assert!(Config::read_file(&path).is_err(), "a crosshair file is no settings file");
+        std::fs::write(&path, "{}").unwrap();
+        assert!(Config::read_file(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
 
         let mut mine = Config { active: 0, zoom_wheel: false, ..Config::default() };
         assert_eq!(mine.add_profiles_of(back.unwrap()), 2);

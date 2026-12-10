@@ -40,7 +40,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Monitor choice for multi-monitor setups: the General page lists each monitor with its size, position and the primary one; pointing at an entry shows its number big on that monitor. A profile can pick its own monitor on its card (not shared), and "Follow the game's monitor" moves the overlay to the monitor of a game from a profile while that game is in front (it stays there while a window of OpenCrosshair is in front)
 - German and English interface, follows the Windows language by default
 - Option to hide the crosshair from recordings and screenshots (General page, also by hotkey and in the tray menu)
-- A one-time hint per program (tray notification and a note above the tabs of the settings window) when the program in front runs in exclusive fullscreen, which draws over any overlay (use borderless instead), or when a game from a profile runs as administrator while OpenCrosshair does not, so the hotkeys do not reach it (start OpenCrosshair as administrator too). The programs told are remembered in the config, not shared; "Show hints again" on the General page forgets them. A protected game that Windows will not name is remembered by its window title, and its administrator hint cannot be matched to a profile, so only the fullscreen hint shows for it
+- A one-time hint per program (tray notification and a note above the tabs of the settings window) when the program in front runs in exclusive fullscreen, which draws over any overlay (use borderless instead), or when a game from a profile runs as administrator while OpenCrosshair does not, so the hotkeys do not reach it (start OpenCrosshair as administrator too). The programs told are remembered in the config, not shared; "Show hints again" on the General page forgets them. A program Windows will not name (one guarded by anti-cheat) is remembered by its window title; other programs run as administrator that are no game from a profile get no hint
 - Optional update check: asks GitHub for a newer release at startup (off by default) and links the download page
 
 ## Build and run
@@ -118,15 +118,15 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, sonar arcs, autosave |
 | `src/overlay/win.rs` | Win32 and GDI plumbing: layered windows, bitmaps, CPU-path screen capture |
 | `src/overlay/gpu.rs` | GPU lens path: Desktop Duplication, lens shader, DirectComposition window |
-| `src/tray.rs` | Tray icon and its menu |
+| `src/tray.rs` | Tray icon, its menu and notifications |
 | `src/update.rs` | Optional update check against GitHub releases (WinHTTP) |
 | `.github/workflows/build.yml` | Build and test on push; release on a version tag |
-| `src/system.rs` | Monitors, foreground program, autostart, window focus, UTF-16 strings |
+| `src/system.rs` | Monitors and their DPI, foreground program (and whether it runs fullscreen or as administrator), autostart, window focus, UTF-16 strings |
 | `src/input.rs` | Key polling, combo capture, key names, mouse hook for wheel zooming and the motion lens |
 | `src/i18n.rs` | English / German switch |
 | `src/icon.rs` | App icon, drawn in code (also used by `build.rs`) |
 | `src/gui.rs` | Settings window (egui): app state, frame loop, shared widgets |
-| `src/gui/chrome.rs` | Own title bar, resize edges, tab bar, toast |
+| `src/gui/chrome.rs` | Own title bar, resize edges, tab bar, banners, toast, key clash note |
 | `src/gui/history.rs` | Undo and redo history of the settings window |
 | `src/gui/profiles.rs` | Profile sidebar, templates, delete confirmation |
 | `src/gui/crosshair.rs` | Crosshair editor and preview |

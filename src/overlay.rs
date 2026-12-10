@@ -53,9 +53,11 @@ fn toast_opacity(age: Duration, total_ms: u32) -> Option<f32> {
 }
 
 /// Whether to tell about `trouble` over `exe` now: once per program, and for a program
-/// run as administrator only if it is a game from a profile (other admin tools need no keys).
-fn hint_due(cfg: &Config, exe: &str, trouble: system::Trouble) -> bool {
-    !cfg.hinted_exes.iter().any(|e| e == exe) && cfg.hinted_exes.len() < config::MAX_HINTED && (trouble == system::Trouble::Fullscreen || cfg.profiles.iter().any(|p| p.has_game(exe)))
+/// run as administrator only if it is a game from a profile (other admin tools need no keys)
+/// or one Windows would not even name (`!named`, likely a game guarded by anti-cheat).
+fn hint_due(cfg: &Config, exe: &str, trouble: system::Trouble, named: bool) -> bool {
+    let told = cfg.hinted_exes.iter().any(|e| e == exe) || cfg.hinted_exes.len() >= config::MAX_HINTED;
+    !told && (trouble == system::Trouble::Fullscreen || !named || cfg.profiles.iter().any(|p| p.has_game(exe)))
 }
 
 /// Whether a lens shows. `latched`: switched on by a press in toggle mode or by the settings
@@ -399,8 +401,8 @@ pub fn run(shared: Arc<Shared>) {
             sonar_win.raise();
             cross_win.raise();
             if !fg_ours
-                && let Some((exe, trouble)) = system::foreground_trouble()
-                && hint_due(&cfg, &exe, trouble)
+                && let Some((exe, trouble, named)) = system::foreground_trouble()
+                && hint_due(&cfg, &exe, trouble, named)
             {
                 let advice = trouble.advice(&exe);
                 let mut st = shared.lock();
@@ -785,11 +787,12 @@ mod tests {
         use system::Trouble::{Elevated, Fullscreen};
         let mut cfg = Config::default();
         cfg.profiles[0].games = vec!["game.exe".into()];
-        assert!(hint_due(&cfg, "other.exe", Fullscreen));
-        assert!(!hint_due(&cfg, "taskmgr.exe", Elevated), "not a game");
-        assert!(hint_due(&cfg, "game.exe", Elevated));
+        assert!(hint_due(&cfg, "other.exe", Fullscreen, true));
+        assert!(!hint_due(&cfg, "taskmgr.exe", Elevated, true), "not a game");
+        assert!(hint_due(&cfg, "game.exe", Elevated, true));
+        assert!(hint_due(&cfg, "some title", Elevated, false), "Windows would not name it");
         cfg.hinted_exes.push("game.exe".into());
-        assert!(!hint_due(&cfg, "game.exe", Fullscreen), "told once");
+        assert!(!hint_due(&cfg, "game.exe", Fullscreen, true), "told once");
     }
 
     #[test]
