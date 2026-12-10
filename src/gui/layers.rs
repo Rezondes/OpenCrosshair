@@ -135,7 +135,7 @@ impl App {
                 // A fixed label: one that showed the time would change width while playing.
                 let add = ui.add_enabled_ui(room, |ui| theme::icon_button(ui, icon::ADD, t("Add keyframe", "Keyframe hinzufügen")));
                 if add.inner.on_hover_text(t("At the time shown next to the strip.", "Bei der Zeit neben der Leiste.")).on_disabled_hover_text(full).clicked() {
-                    match a.keyframes.iter().position(|k| k.at_ms as u64 == now) {
+                    match a.keyframes.iter().position(|k| a.time_of(k) == now) {
                         Some(i) => self.keyframe = i,
                         // The pose shown now, so adding a keyframe changes nothing yet.
                         None => {
@@ -157,7 +157,8 @@ impl App {
                 });
                 theme::form_grid("keyframe").show(ui, |ui| {
                     ui.label(t("Time", "Zeit"));
-                    ui.add(egui::DragValue::new(&mut k.at_ms).range(0..=loop_ms).suffix(" ms"));
+                    // Not clamped while only shown: a time past a shortened loop is kept for later.
+                    ui.add(egui::DragValue::new(&mut k.at_ms).range(0..=loop_ms).clamp_existing_to_range(false).suffix(" ms"));
                     ui.end_row();
                     ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t("Added to the layer's offset.", "Kommt zum Versatz der Ebene hinzu."));
                     ui.horizontal(|ui| {
@@ -192,13 +193,13 @@ fn keyframe_strip(ui: &mut Ui, a: &Animation, now: u64, selected: usize, width: 
     // Room for half a diamond at either end.
     let track = rect.shrink2(vec2(6.0, 0.0));
     let len = a.length_ms.max(1) as f32;
-    let x_of = |ms: u64| track.left() + track.width() * ms as f32 / len;
+    let x_of = |ms: u64| track.left() + track.width() * ms.min(a.length_ms as u64) as f32 / len;
     let mut out = (None, None);
     if resp.is_pointer_button_down_on()
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
     {
         out.0 = Some((((pos.x - track.left()) / track.width()).clamp(0.0, 1.0) * len).round() as u64);
-        let near = a.keyframes.iter().enumerate().map(|(i, k)| (i, k.at_ms as u64, (x_of(k.at_ms as u64) - pos.x).abs())).filter(|k| k.2 <= 7.0);
+        let near = a.keyframes.iter().enumerate().map(|(i, k)| (i, a.time_of(k), (x_of(a.time_of(k)) - pos.x).abs())).filter(|k| k.2 <= 7.0);
         if ui.input(|i| i.pointer.any_pressed())
             && let Some((i, at, _)) = near.min_by(|a, b| a.2.total_cmp(&b.2))
         {
@@ -208,7 +209,7 @@ fn keyframe_strip(ui: &mut Ui, a: &Animation, now: u64, selected: usize, width: 
     let painter = ui.painter();
     painter.rect_filled(Rect::from_center_size(track.center(), vec2(track.width(), 4.0)), 2, theme::CONTROL);
     for (i, k) in a.keyframes.iter().enumerate() {
-        let c = egui::pos2(x_of(k.at_ms as u64), rect.center().y);
+        let c = egui::pos2(x_of(a.time_of(k)), rect.center().y);
         let fill = if i == selected { theme::ACCENT } else { theme::TEXT_MUTED };
         let d = 6.0;
         painter.add(egui::Shape::convex_polygon(vec![c - vec2(0.0, d), c + vec2(d, 0.0), c + vec2(0.0, d), c - vec2(d, 0.0)], fill, egui::Stroke::NONE));

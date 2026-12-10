@@ -375,7 +375,9 @@ impl Shape {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Keyframe {
-    /// From the loop start, at most the loop length.
+    /// From the loop start. Past the loop length it counts as the loop end (see
+    /// [`Animation::time_of`]) but keeps its value, so a loop shortened for a moment
+    /// and lengthened again keeps every keyframe where it was.
     pub at_ms: u32,
     /// Added to the layer's offset, in pixels at scale 1.
     pub offset_x: i32,
@@ -416,6 +418,11 @@ impl Default for Animation {
 }
 
 impl Animation {
+    /// When keyframe `k` takes effect: its time, at most the loop length.
+    pub fn time_of(&self, k: &Keyframe) -> u64 {
+        k.at_ms.min(self.length_ms) as u64
+    }
+
     /// The pose `t_ms` into the animation, looped: between the keyframes around that
     /// time, from the last one back to the first across the loop end, so a loop has no
     /// jump. One keyframe holds still; none is the layer as it is. `at_ms` is the time
@@ -424,14 +431,15 @@ impl Animation {
         let len = self.length_ms.max(1) as u64;
         let t = t_ms % len;
         let k = &self.keyframes;
-        let (Some(first), Some(last)) = (k.iter().min_by_key(|f| f.at_ms), k.iter().max_by_key(|f| f.at_ms)) else {
+        let at = |f: &&Keyframe| self.time_of(f);
+        let (Some(first), Some(last)) = (k.iter().min_by_key(at), k.iter().max_by_key(at)) else {
             return Keyframe { at_ms: t as u32, ..Keyframe::default() };
         };
-        let before = k.iter().filter(|f| f.at_ms as u64 <= t).max_by_key(|f| f.at_ms);
-        let after = k.iter().filter(|f| f.at_ms as u64 > t).min_by_key(|f| f.at_ms);
+        let before = k.iter().filter(|f| self.time_of(f) <= t).max_by_key(at);
+        let after = k.iter().filter(|f| self.time_of(f) > t).min_by_key(at);
         let (len, t) = (len as f32, t as f32);
-        let (a, a_at) = before.map_or((last, last.at_ms as f32 - len), |f| (f, f.at_ms as f32));
-        let (b, b_at) = after.map_or((first, first.at_ms as f32 + len), |f| (f, f.at_ms as f32));
+        let (a, a_at) = before.map_or((last, self.time_of(last) as f32 - len), |f| (f, self.time_of(f) as f32));
+        let (b, b_at) = after.map_or((first, self.time_of(first) as f32 + len), |f| (f, self.time_of(f) as f32));
         let f = if b_at > a_at { (t - a_at) / (b_at - a_at) } else { 0.0 };
         let f = if self.ease { f * f * (3.0 - 2.0 * f) } else { f };
         let mix = |x: f32, y: f32| x + (y - x) * f;
@@ -449,7 +457,7 @@ impl Animation {
         self.length_ms = clamp_to(self.length_ms, &LOOP_MS);
         self.keyframes.truncate(MAX_KEYFRAMES);
         for k in &mut self.keyframes {
-            k.at_ms = k.at_ms.min(self.length_ms);
+            k.at_ms = k.at_ms.min(*LOOP_MS.end());
             k.offset_x = clamp_to(k.offset_x, &KEY_OFFSET);
             k.offset_y = clamp_to(k.offset_y, &KEY_OFFSET);
             // Clamped, not wrapped: a 0 to 360 keyframe pair is a whole turn.
@@ -1601,7 +1609,7 @@ mod tests {
         assert_eq!(c.layers.len(), MAX_LAYERS);
         let a = c.layers[0].animation.as_ref().unwrap();
         assert_eq!((a.length_ms, a.keyframes.len()), (*LOOP_MS.start(), MAX_KEYFRAMES));
-        let k = Keyframe { at_ms: *LOOP_MS.start(), offset_x: *KEY_OFFSET.end(), offset_y: *KEY_OFFSET.start(), rotation: 0.0, scale: *KEY_SCALE.end(), opacity: 0.0 };
+        let k = Keyframe { at_ms: *LOOP_MS.end(), offset_x: *KEY_OFFSET.end(), offset_y: *KEY_OFFSET.start(), rotation: 0.0, scale: *KEY_SCALE.end(), opacity: 0.0 };
         assert_eq!(a.keyframes[0], k);
         let l = &c.layers[0];
         assert_eq!(l.shape, Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() });
@@ -1648,8 +1656,17 @@ mod tests {
         assert!(eased.pose(100).scale < a.pose(100).scale, "and is slower near a keyframe");
         let one = Animation { keyframes: vec![key(300, 7, 0.5)], ..a.clone() };
         assert_eq!((one.pose(0).offset_x, one.pose(900).scale), (7, 0.5), "one keyframe holds still");
-        let none = Animation { keyframes: vec![], ..a };
+        let none = Animation { keyframes: vec![], ..a.clone() };
         assert_eq!(none.pose(400), Keyframe { at_ms: 400, ..Keyframe::default() }, "no keyframe: the layer as it is");
+
+        // A loop shortened past a keyframe ends on it, and keeps it for when it grows again.
+        let mut short = Animation { length_ms: 300, ..a.clone() };
+        short.sanitize();
+        assert_eq!(short.keyframes[0].at_ms, 500, "kept");
+        assert_eq!(short.pose(299).offset_x, 10, "reached at the end of the shorter loop");
+        short.length_ms = 1000;
+        short.sanitize();
+        assert_eq!(short, a, "back as it was");
     }
 
     #[test]

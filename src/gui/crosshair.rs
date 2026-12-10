@@ -6,7 +6,7 @@ use crate::i18n::t;
 use crate::render;
 use crate::theme::{self, icon};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, vec2};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
 const PREVIEW_ZOOM_MAX: f32 = 4.0;
@@ -25,9 +25,12 @@ impl App {
         if c.animated() && self.anim_since.is_some() {
             ui.ctx().request_repaint_after(render::ANIMATION_FRAME);
         }
-        let due = self.preview_due.is_none_or(|d| Instant::now() >= d);
-        let fresh = matches!(&self.preview, Some((p, at, _)) if p == c && (*at == at_ms || !due));
-        if !fresh {
+        let due_in = self.preview_due.map_or(Duration::ZERO, |d| d.saturating_duration_since(Instant::now()));
+        let (same, same_time) = self.preview.as_ref().map_or((false, false), |(p, at, _)| (p == c, *at == at_ms));
+        if same && !same_time && !due_in.is_zero() {
+            // Paced: this time shows once it is due, also when paused after a scrub.
+            ui.ctx().request_repaint_after(due_in);
+        } else if !(same && same_time) {
             let started = Instant::now();
             let pm = render::crosshair_at(&Crosshair { offset_x: 0, offset_y: 0, ..c.clone() }, at_ms);
             self.preview_due = Some(Instant::now() + render::animation_gap(started.elapsed()));
