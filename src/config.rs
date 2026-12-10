@@ -266,6 +266,22 @@ impl Default for Lens {
     }
 }
 
+/// Everything a key can be bound to. Add a binding here and in `Config::hotkey_mut`;
+/// conflict checks and the key capture then pick it up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bind {
+    ToggleCrosshair,
+    NextProfile,
+    PrevProfile,
+    OpenSettings,
+    Zoom,
+    Invert,
+}
+
+impl Bind {
+    pub const ALL: [Bind; 6] = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::Zoom, Bind::Invert];
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Hotkeys {
@@ -411,7 +427,6 @@ impl Lens {
         self.radius = self.radius.clamp(10, MAX_RADIUS);
         self.factor = if self.factor.is_finite() { self.factor.clamp(1.0, 10.0) } else { 2.0 };
         self.border = self.border.min(MAX_THICK);
-        clamp_key(&mut self.key);
     }
 }
 
@@ -425,11 +440,42 @@ impl Config {
         self.active = self.active.min(self.profiles.len() - 1);
         self.zoom.sanitize();
         self.invert.sanitize();
-        let h = &mut self.hotkeys;
-        for k in [&mut h.toggle_crosshair, &mut h.next_profile, &mut h.prev_profile, &mut h.open_settings] {
-            clamp_key(k);
+        for b in Bind::ALL {
+            clamp_key(self.hotkey_mut(b));
         }
         truncate_chars(&mut self.monitor, 64);
+    }
+
+    /// The one place that knows where each binding is stored.
+    pub fn hotkey_mut(&mut self, b: Bind) -> &mut Hotkey {
+        let h = &mut self.hotkeys;
+        match b {
+            Bind::ToggleCrosshair => &mut h.toggle_crosshair,
+            Bind::NextProfile => &mut h.next_profile,
+            Bind::PrevProfile => &mut h.prev_profile,
+            Bind::OpenSettings => &mut h.open_settings,
+            Bind::Zoom => &mut self.zoom.key,
+            Bind::Invert => &mut self.invert.key,
+        }
+    }
+
+    /// Read-only twin of `hotkey_mut` (the overlay asks every tick, so no clone).
+    /// `every_binding_has_its_own_slot` keeps the two in step.
+    pub fn hotkey(&self, b: Bind) -> Hotkey {
+        let h = &self.hotkeys;
+        match b {
+            Bind::ToggleCrosshair => h.toggle_crosshair,
+            Bind::NextProfile => h.next_profile,
+            Bind::PrevProfile => h.prev_profile,
+            Bind::OpenSettings => h.open_settings,
+            Bind::Zoom => self.zoom.key,
+            Bind::Invert => self.invert.key,
+        }
+    }
+
+    /// Every binding, in `Bind::ALL` order.
+    pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
+        Bind::ALL.map(|b| self.hotkey(b))
     }
 
     pub fn crosshair(&self) -> &Crosshair {
@@ -529,6 +575,18 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn every_binding_has_its_own_slot() {
+        let mut cfg = Config::default();
+        for (i, b) in Bind::ALL.into_iter().enumerate() {
+            *cfg.hotkey_mut(b) = Hotkey::new(0x41 + i as u32);
+        }
+        let keys: Vec<u32> = cfg.hotkeys().iter().map(|h| h.key).collect();
+        assert_eq!(keys, (0x41..0x41 + Bind::ALL.len() as u32).collect::<Vec<_>>());
+        assert_eq!(cfg.zoom.key.key, 0x41 + 4);
+        assert_eq!(cfg.invert.key.key, 0x41 + 5);
     }
 
     #[test]

@@ -280,7 +280,7 @@ fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut b
 fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     let h = st.cfg.hotkeys;
     let (zoom, invert) = (st.cfg.zoom, st.cfg.invert);
-    let all = [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, zoom.key, invert.key];
+    let all = st.cfg.hotkeys();
     // Sample even while suppressed so edges stay correct afterwards.
     keys.sample(&all);
     // Hotkeys also work in the settings window, except while typing there.

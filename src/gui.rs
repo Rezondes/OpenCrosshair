@@ -1,6 +1,6 @@
 //! Settings window. Closing it only hides it; the overlay and tray icon keep running.
 
-use crate::config::{self, Config, Crosshair, DotShape, Hotkey, ImageLayer, KeyMode, Language, Lens, Outline};
+use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkey, ImageLayer, KeyMode, Language, Lens, Outline};
 use crate::i18n::{self, t};
 use crate::input::{self, Capture, Captured};
 use crate::overlay::Shared;
@@ -17,16 +17,6 @@ enum Tab {
     Hotkeys,
     Share,
     General,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Bind {
-    ToggleCrosshair,
-    NextProfile,
-    PrevProfile,
-    OpenSettings,
-    Zoom,
-    Invert,
 }
 
 pub struct App {
@@ -119,15 +109,7 @@ impl App {
             Captured::Done(k) => k,
         };
         self.binding = None;
-        let h = &mut cfg.hotkeys;
-        *match target {
-            Bind::ToggleCrosshair => &mut h.toggle_crosshair,
-            Bind::NextProfile => &mut h.next_profile,
-            Bind::PrevProfile => &mut h.prev_profile,
-            Bind::OpenSettings => &mut h.open_settings,
-            Bind::Zoom => &mut cfg.zoom.key,
-            Bind::Invert => &mut cfg.invert.key,
-        } = key;
+        *cfg.hotkey_mut(target) = key;
     }
 
     fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
@@ -435,16 +417,18 @@ impl App {
             "Hotkeys wirken überall, in Spielen und in diesem Fenster, und kommen beim Programm im Vordergrund trotzdem an. Kombinationen mit Strg, Shift und Alt sind möglich. Während du hier in ein Textfeld tippst, sind sie aus.",
         ));
         ui.add_space(theme::SP_2);
-        let mut h = cfg.hotkeys;
         card_full(ui, |ui| {
             egui::Grid::new("hotkeys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                self.key_button(ui, t("Show / hide crosshair", "Crosshair ein / aus"), Bind::ToggleCrosshair, &mut h.toggle_crosshair);
-                self.key_button(ui, t("Next profile", "Nächstes Profil"), Bind::NextProfile, &mut h.next_profile);
-                self.key_button(ui, t("Previous profile", "Vorheriges Profil"), Bind::PrevProfile, &mut h.prev_profile);
-                self.key_button(ui, t("Open this window", "Dieses Fenster öffnen"), Bind::OpenSettings, &mut h.open_settings);
+                for (b, label) in [
+                    (Bind::ToggleCrosshair, t("Show / hide crosshair", "Crosshair ein / aus")),
+                    (Bind::NextProfile, t("Next profile", "Nächstes Profil")),
+                    (Bind::PrevProfile, t("Previous profile", "Vorheriges Profil")),
+                    (Bind::OpenSettings, t("Open this window", "Dieses Fenster öffnen")),
+                ] {
+                    self.key_button(ui, label, b, cfg.hotkey_mut(b));
+                }
             });
         });
-        cfg.hotkeys = h;
     }
 
     fn share_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
