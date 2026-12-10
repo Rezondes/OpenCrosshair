@@ -202,9 +202,10 @@ impl LayeredWindow {
         unsafe { SetWindowDisplayAffinity(self.hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
     }
 
-    /// Shows `pm` (square) with its top-left corner at screen (`x`, `y`).
-    fn present(&mut self, pm: &Pixmap, x: i32, y: i32) {
+    /// Shows `pm` (square, odd side) with its middle pixel on screen pixel `center`.
+    fn present(&mut self, pm: &Pixmap, center: (i32, i32)) {
         let side = pm.width() as i32;
+        let (x, y) = (center.0 - side / 2, center.1 - side / 2);
         if !self.dib.ensure(side) {
             return;
         }
@@ -419,8 +420,7 @@ pub fn run(shared: Arc<Shared>) {
             cross_win.hide();
             drawn = None;
         } else if drawn != Some((seen_rev, center)) {
-            let half = cross.width() as i32 / 2;
-            cross_win.present(&cross, center.0 - half, center.1 - half);
+            cross_win.present(&cross, center);
             drawn = Some((seen_rev, center));
         }
 
@@ -433,9 +433,7 @@ pub fn run(shared: Arc<Shared>) {
         if zoom.is_none() && invert.is_none() {
             if lens_preview {
                 if preview_drawn != Some((seen_rev, center)) {
-                    let outlines = render::lens_outlines(&cfg.zoom, &cfg.invert);
-                    let half = outlines.width() as i32 / 2;
-                    lens_win.present(&outlines, center.0 - half, center.1 - half);
+                    lens_win.present(&render::lens_outlines(&cfg.zoom, &cfg.invert), center);
                     cross_win.raise();
                     preview_drawn = Some((seen_rev, center));
                 }
@@ -455,7 +453,7 @@ pub fn run(shared: Arc<Shared>) {
         let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
         render::lenses(&mut out, grab, cap_side, zoom, invert, cross_in_lens.then_some(&cross));
         let was_shown = lens_win.shown;
-        lens_win.present(&out, center.0 - out_side / 2, center.1 - out_side / 2);
+        lens_win.present(&out, center);
         if !was_shown {
             cross_win.raise();
         }
@@ -476,11 +474,11 @@ mod tests {
     fn resizing_the_window_frees_old_bitmaps() {
         let mut win = LayeredWindow::new("leak test");
         let (small, big) = (Pixmap::new(11, 11).unwrap(), Pixmap::new(21, 21).unwrap());
-        win.present(&small, 0, 0);
+        win.present(&small, (0, 0));
         let before = gdi_objects();
         for _ in 0..100 {
-            win.present(&big, 0, 0);
-            win.present(&small, 0, 0);
+            win.present(&big, (0, 0));
+            win.present(&small, (0, 0));
         }
         assert!(gdi_objects() <= before + 2, "GDI objects grew from {before} to {}", gdi_objects());
         win.hide();
