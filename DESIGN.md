@@ -4,7 +4,7 @@ World: scope glass, illuminated reticles, rangefinder readouts. A precise tool a
 
 Character: a dark instrument panel with one phosphor-green light; calm, exact, nothing decorative.
 
-The tokens live in `src/theme.rs` under the same names; the four lens colours live in `src/render.rs`, which draws them onto the overlay. Take every colour, size, gap, radius, shadow and duration from there.
+The tokens live in `src/theme.rs` under the same names; the four lens colours live in `src/render/lens.rs`, which draws them onto the overlay. Take every colour, size, gap, radius, shadow and duration from there.
 
 ## Color
 
@@ -24,10 +24,10 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 | `DANGER` | `#FF7A82` | Danger text and icons, 7.54:1 on `BG`; hue 356 deg, 151 deg from the accent (145 deg) |
 | `WARNING` | `#F2B84B` | Amber, for a key that several actions share (allowed, only pointed out), 9.77:1 on `SURFACE`, 8.85:1 on `RAISED` |
 | `DANGER_FILL` | `#C4313B` | Fill of the one destructive button, white label 5.46:1 |
-| `ZOOM_PREVIEW` (render.rs) | `#00C8FF` | On-screen outline of the zoom lens (functional, drawn over games) |
-| `INVERT_PREVIEW` (render.rs) | `#FF50C8` | On-screen outline of the inversion lens (functional) |
-| `FILTER_PREVIEW` (render.rs) | `#FFC400` | On-screen outline of the filter lens (functional) |
-| `MOTION_PREVIEW` (render.rs) | `#8CFF3C` | On-screen outline of the motion lens (functional) |
+| `ZOOM_PREVIEW` (render/lens.rs) | `#00C8FF` | On-screen outline of the zoom lens (functional, drawn over games) |
+| `INVERT_PREVIEW` (render/lens.rs) | `#FF50C8` | On-screen outline of the inversion lens (functional) |
+| `FILTER_PREVIEW` (render/lens.rs) | `#FFC400` | On-screen outline of the filter lens (functional) |
+| `MOTION_PREVIEW` (render/lens.rs) | `#8CFF3C` | On-screen outline of the motion lens (functional) |
 | `BACKDROP` | black at 59 % | Dims the window behind a modal |
 | `PREVIEW_DARK` / `PREVIEW_GRAY` / `PREVIEW_LIGHT` | `#1E2024` / `#808080` / `#E1E1DC` | Preview backdrops that stand in for game scenes, not UI colours |
 

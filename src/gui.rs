@@ -7,6 +7,7 @@ mod chrome;
 mod crosshair;
 mod history;
 mod layers;
+mod lenses;
 mod pages;
 mod profiles;
 

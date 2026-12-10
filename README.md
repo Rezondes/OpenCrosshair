@@ -110,14 +110,25 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | File | Content |
 |---|---|
 | `src/main.rs` | Startup, single instance, settings window launch |
-| `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
+| `src/config.rs` | Settings as a whole, load/save, the ranges every value is clamped to (`sanitize` guards imports and config files) |
+| `src/config/crosshair.rs` | One crosshair: lines, dot, ring, image, spread, scale and drawn size, adaptive colors, templates |
+| `src/config/layer.rs` | Layers, pixel art and keyframe animation |
+| `src/config/lens.rs` | Lens shapes and sizes, zoom steps, filter color grade, motion pause |
+| `src/config/hotkey.rs` | Keys, every binding and where it is stored |
+| `src/config/sonar.rs` | Sonar settings |
+| `src/config/share.rs` | Share codes |
 | `src/cs_code.rs` | Counter-Strike crosshair code decoder and its mapping onto a crosshair |
-| `src/render.rs` | Crosshair, image, sonar arc and CPU lens rendering (tiny-skia), lens shapes and sizes |
+| `src/render.rs` | CPU rendering (tiny-skia) |
+| `src/render/crosshair.rs` | Crosshair, image and layer drawing, adaptive colors, animation pace |
+| `src/render/lens.rs` | CPU lenses (twin of the GPU shader), lens sizes and placement, lens outlines and their colours |
+| `src/render/sonar.rs` | Sonar arcs |
 | `src/sonar.rs` | Sonar: loud sound direction from the channel levels, arc fading, direction test, level meter, WASAPI loopback capture thread |
 | `src/state.rs` | State shared by overlay, settings window and tray (config, runtime flags) |
 | `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, sonar arcs, autosave |
 | `src/overlay/win.rs` | Win32 and GDI plumbing: layered windows, bitmaps, CPU-path screen capture |
-| `src/overlay/gpu.rs` | GPU lens path: Desktop Duplication, lens shader, DirectComposition window |
+| `src/overlay/gpu.rs` | GPU lens path: Desktop Duplication, DirectComposition window |
+| `src/overlay/gpu/renderer.rs` | Direct3D 11 device, shader constants, read-backs of the auto-levels samples and motion share |
+| `src/overlay/gpu/lens.hlsl` | The lens shader |
 | `src/tray.rs` | Tray icon, its menu and notifications |
 | `src/update.rs` | Optional update check against GitHub releases (WinHTTP) |
 | `.github/workflows/build.yml` | Build and test on push; release on a version tag |
@@ -131,7 +142,8 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/gui/profiles.rs` | Profile sidebar, templates, delete confirmation |
 | `src/gui/crosshair.rs` | Crosshair editor and preview |
 | `src/gui/layers.rs` | Layer list, layer settings and pixel art editor on the crosshair page |
-| `src/gui/pages.rs` | Lens (zoom, invert, filter, motion), hotkeys, share and general pages |
+| `src/gui/lenses.rs` | Lens page (zoom, invert, filter, motion) |
+| `src/gui/pages.rs` | Hotkeys, share and general pages |
 | `src/theme.rs` | Design tokens, fonts, egui style, icon buttons and cards |
 | `DESIGN.md` | Design system: colours, type, spacing, shape, states, motion |
 | `build.rs` | Embeds icon and version info into the exe |
