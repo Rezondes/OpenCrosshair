@@ -9,6 +9,7 @@ use crate::{render, system, tray};
 use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, ResizeDirection, RichText, Sense, TextureHandle, TextureOptions, Ui, ViewportCommand, vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -25,8 +26,8 @@ pub struct App {
     preview: Option<(Crosshair, TextureHandle)>,
     preview_bg: usize,
     import_text: String,
-    /// Text, success, time shown (seconds of egui time).
-    toast: Option<(String, bool, f64)>,
+    /// Text, success, when it was raised.
+    toast: Option<(String, bool, Instant)>,
     /// Title bar mark and the pixel side it was rendered at.
     icon: Option<(u32, TextureHandle)>,
     center_guides: bool,
@@ -39,7 +40,7 @@ pub struct App {
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
 const PREVIEW_ZOOM_MAX: f32 = 4.0;
-const TOAST_SECONDS: f64 = 4.0;
+const TOAST_DURATION: Duration = Duration::from_secs(4);
 const TITLE_BAR_HEIGHT: f32 = 40.0;
 const RESIZE_EDGE: f32 = 5.0;
 const LOGO_SIZE: f32 = 20.0;
@@ -79,11 +80,11 @@ impl App {
     }
 
     fn ok(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), true, f64::NAN));
+        self.toast = Some((msg.into(), true, Instant::now()));
     }
 
     fn fail(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), false, f64::NAN));
+        self.toast = Some((msg.into(), false, Instant::now()));
     }
 
     fn close_to_tray(&mut self) {
@@ -644,14 +645,10 @@ impl App {
         }
     }
 
-    /// Bottom-right message that fades in, stays TOAST_SECONDS and fades out.
+    /// Bottom-right message that fades in, stays TOAST_DURATION and fades out.
     fn toast(&mut self, ctx: &egui::Context) {
-        let Some((msg, ok, shown)) = &mut self.toast else { return };
-        let now = ctx.input(|i| i.time);
-        if shown.is_nan() {
-            *shown = now;
-        }
-        let visible = now - *shown < TOAST_SECONDS;
+        let Some((msg, ok, raised)) = &self.toast else { return };
+        let visible = raised.elapsed() < TOAST_DURATION;
         let alpha = ctx.animate_bool_with_time_and_easing(Id::unique("toast"), visible, theme::ANIM_MED, egui::emath::easing::cubic_out);
         if !visible && alpha == 0.0 {
             self.toast = None;
