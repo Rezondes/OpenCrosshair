@@ -1,4 +1,4 @@
-//! CPU rendering of the crosshair and the zoom, inversion and filter lenses.
+//! CPU rendering of the crosshair and the zoom, inversion, filter and motion lenses.
 //! Output is tiny-skia's premultiplied RGBA.
 
 use crate::config::{ColorGrade, ColorVision, Crosshair, DotShape, Layer, Lens, LensShape, Outline, Rgba, Shape, Sonar};
@@ -217,14 +217,16 @@ pub fn crosshair_at(c: &Crosshair, t_ms: u64) -> Pixmap {
     pm
 }
 
-/// The lenses that are on this frame. The screen is filtered, then inverted, then
-/// zoomed: the filter and inversion shapes are measured on the screen, the zoom shape
-/// on the output, so the zoom magnifies the other two.
+/// The lenses that are on this frame. The screen is filtered, then inverted, then marked
+/// where it moved, then zoomed: the filter, inversion and motion shapes are measured on
+/// the screen, the zoom shape on the output, so the zoom magnifies the other three.
 #[derive(Clone, Copy)]
 pub struct Pipeline<'a> {
     pub zoom: Option<&'a Lens>,
     pub invert: Option<&'a Lens>,
     pub filter: Option<&'a Lens>,
+    /// GPU path only: outside the other lenses it shows nothing but its marks.
+    pub motion: Option<&'a Lens>,
     pub grade: ColorGrade,
     /// Black and white point for `grade.auto_levels`, 0..=1 (see [`levels`]).
     pub levels: (f32, f32),
@@ -286,7 +288,7 @@ fn canvas(boxes: impl Iterator<Item = ((i32, i32), (i32, i32))>, max_half: (i32,
 
 impl Pipeline<'_> {
     pub fn is_empty(&self) -> bool {
-        self.zoom.is_none() && self.invert.is_none() && self.filter.is_none()
+        self.zoom.is_none() && self.invert.is_none() && self.filter.is_none() && self.motion.is_none()
     }
 
     pub fn factor(&self) -> f32 {
@@ -301,11 +303,11 @@ impl Pipeline<'_> {
             let (w, h) = z.half();
             ((w as f32 / f).ceil() as i32 + 1, (h as f32 / f).ceil() as i32 + 1)
         });
-        let screen = [self.invert, self.filter].into_iter().flatten().map(|l| (l.half().0 as i32, l.half().1 as i32));
+        let screen = [self.invert, self.filter, self.motion].into_iter().flatten().map(|l| (l.half().0 as i32, l.half().1 as i32));
         let src = zoom_src.into_iter().chain(screen).fold((0, 0), max2);
         let cap = (2 * src.0.min(max_half.0) + 1, 2 * src.1.min(max_half.1) + 1);
         let zoom_at = self.zoom.map_or((0, 0), |z| zoom_at(z, max_half));
-        let boxes = [(self.zoom, zoom_at), (self.invert, (0, 0)), (self.filter, (0, 0))];
+        let boxes = [(self.zoom, zoom_at), (self.invert, (0, 0)), (self.filter, (0, 0)), (self.motion, (0, 0))];
         let (out, center) = canvas(boxes.into_iter().filter_map(|(l, at)| Some((at, padded(l?)))), max_half);
         Sizes { cap, out, center, zoom_at }
     }
@@ -428,7 +430,8 @@ fn over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|i| src[i] + dst[i] * (1.0 - src[3]))
 }
 
-fn premultiplied(c: Rgba, coverage: f32) -> [f32; 4] {
+/// `c` at `coverage`, premultiplied, 0..=1; the GPU path uses it for its colors too.
+pub fn premultiplied(c: Rgba, coverage: f32) -> [f32; 4] {
     let a = c[3] as f32 / 255.0 * coverage;
     [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
 }
@@ -436,8 +439,8 @@ fn premultiplied(c: Rgba, coverage: f32) -> [f32; 4] {
 /// Draws the lenses of `p` into `out` (of `sizes.out`), the CPU twin of the GPU shader.
 /// `cap` is a BGRA screen grab of `sizes.cap` with the screen center in its middle
 /// pixel. `cross` (from [`crosshair`]) is magnified into the zoom lens like the screen
-/// behind it. Sharpening, edge outlines and the motion highlight are left to the GPU
-/// (the CPU path keeps no previous frame).
+/// behind it. Sharpening, edge outlines and the motion marks are left to the GPU (the
+/// CPU path keeps no previous frame), so the motion lens draws only its border here.
 pub fn lenses(out: &mut Pixmap, cap: &[u8], sizes: &Sizes, p: &Pipeline, cross: Option<&Pixmap>) {
     let (w, h) = (out.width() as i32, out.height() as i32);
     let (ox, oy) = sizes.center;
@@ -487,9 +490,9 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], sizes: &Sizes, p: &Pipeline, cross: 
                     }
                 }
             }
-            // Borders of the filter and inversion are magnified with the screen inside the zoom lens.
+            // Borders of the filter, inversion and motion lens are magnified with the screen inside the zoom lens.
             let (scale, at) = if in_zoom { (f, (zx, zy)) } else { (1.0, (dx, dy)) };
-            for (lens, s, (bx, by)) in [(p.zoom, 1.0, (zx, zy)), (p.invert, scale, at), (p.filter, scale, at)] {
+            for (lens, s, (bx, by)) in [(p.zoom, 1.0, (zx, zy)), (p.invert, scale, at), (p.filter, scale, at), (p.motion, scale, at)] {
                 if let Some(l) = lens.filter(|l| l.border > 0) {
                     let cov = border_coverage(outside(l, bx as f32, by as f32, s), l.border);
                     if cov > 0.0 {
@@ -525,6 +528,7 @@ pub fn luma_samples(cap: &[u8], cap_size: (i32, i32), half: (i32, i32), step: us
 pub const ZOOM_PREVIEW: Rgba = [0, 200, 255, 255];
 pub const INVERT_PREVIEW: Rgba = [255, 80, 200, 255];
 pub const FILTER_PREVIEW: Rgba = [255, 196, 0, 255];
+pub const MOTION_PREVIEW: Rgba = [140, 255, 60, 255];
 
 /// Outline of `l`'s shape grown by `grow`, `width` wide, around point (`cx`, `cy`) of `pm`.
 fn outline(pm: &mut Pixmap, l: &Lens, (cx, cy): (f32, f32), grow: f32, width: f32, color: Rgba) {
@@ -836,7 +840,7 @@ mod tests {
     const SCREEN: (i32, i32) = (1280, 720);
 
     fn pipe<'a>(zoom: Option<&'a Lens>, invert: Option<&'a Lens>, filter: Option<&'a Lens>) -> Pipeline<'a> {
-        Pipeline { zoom, invert, filter, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 }
+        Pipeline { zoom, invert, filter, motion: None, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 }
     }
 
     /// Runs the CPU lenses on a gray capture with a white center pixel.
@@ -976,15 +980,26 @@ mod tests {
 
     #[test]
     fn outlines_mark_every_lens() {
-        let cfg = Config::default(); // zoom radius 150, invert radius 100, filter rect 240 x 135
-        let (pm, middle) = lens_outlines(&[(&cfg.zoom, (0, 0), ZOOM_PREVIEW), (&cfg.invert, (0, 0), INVERT_PREVIEW), (&cfg.filter, (0, 0), FILTER_PREVIEW)], SCREEN);
+        let cfg = Config::default(); // zoom radius 150, invert radius 100, filter rect 240 x 135, motion radius 200
+        let all = [(&cfg.zoom, (0, 0), ZOOM_PREVIEW), (&cfg.invert, (0, 0), INVERT_PREVIEW), (&cfg.filter, (0, 0), FILTER_PREVIEW), (&cfg.motion, (0, 0), MOTION_PREVIEW)];
+        let (pm, middle) = lens_outlines(&all, SCREEN);
         assert_eq!(middle, (0, 0), "centered on the screen center");
         let (mx, my) = (pm.width() as i32 / 2, pm.height() as i32 / 2);
         assert_eq!(px(&pm, mx + 151, my)[..3], ZOOM_PREVIEW[..3]);
         assert_eq!(px(&pm, mx + 101, my)[..3], INVERT_PREVIEW[..3]);
         assert_eq!(px(&pm, mx + 241, my)[..3], FILTER_PREVIEW[..3]);
         assert_eq!(px(&pm, mx, my + 136)[..3], FILTER_PREVIEW[..3]);
+        assert_eq!(px(&pm, mx, my - 201)[..3], MOTION_PREVIEW[..3]);
         assert_eq!(px(&pm, mx, my)[3], 0, "inside stays clear");
+    }
+
+    #[test]
+    fn the_motion_lens_alone_draws_only_its_border_on_the_cpu() {
+        let motion = Lens { radius: 20, border: 1, border_color: [255, 0, 0, 255], ..Lens::default() };
+        let (out, m, _) = run(&Pipeline { motion: Some(&motion), ..pipe(None, None, None) }, None);
+        assert_eq!(out.width(), 2 * 23 + 1, "sized for the lens and its border");
+        assert_eq!(px(&out, m, m)[3], 0, "no marks without the GPU");
+        assert_eq!(px(&out, m + 21, m), [255, 0, 0, 255]);
     }
 
     #[test]

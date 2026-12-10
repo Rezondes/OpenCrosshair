@@ -1,7 +1,7 @@
-//! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general (with the sonar).
+//! The other pages: lenses (zoom, inversion, filter, motion), hotkeys, share, general (with the sonar).
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, Smoothing};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -25,15 +25,15 @@ impl App {
 
     pub(super) fn lenses_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         hint(ui, t(
-            "All lenses sit on the screen center; the zoom can also show the magnified center in a corner. While this tab is open, their shapes are outlined on the screen in the colors next to the titles. The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two.",
-            "Alle Lupen sitzen in der Bildschirmmitte; der Zoom kann die vergrößerte Mitte auch in einer Ecke zeigen. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann gezoomt, der Zoom vergrößert also die beiden anderen mit.",
+            "All lenses sit on the screen center; the zoom can also show the magnified center in a corner. While this tab is open, their shapes are outlined on the screen in the colors next to the titles. The screen is filtered first, then inverted, then marked where it moved, then zoomed, so the zoom magnifies the other three.",
+            "Alle Lupen sitzen in der Bildschirmmitte; der Zoom kann die vergrößerte Mitte auch in einer Ecke zeigen. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann bei Bewegung markiert, dann gezoomt, der Zoom vergrößert also die drei anderen mit.",
         ));
         ui.add_space(theme::SP_2);
         let mut own = cfg.crosshair().lenses.is_some();
         let label = format!("{} {}", t("Own lenses for the profile", "Eigene Lupen für das Profil"), cfg.crosshair().name);
         if ui.checkbox(&mut own, label).on_hover_text(t(
-            "This profile keeps its own lens shapes, sizes, magnification and filter look. Keys stay the same for all profiles.",
-            "Dieses Profil behält eigene Lupenformen, Größen, Vergrößerung und Filter-Look. Die Tasten bleiben für alle Profile gleich.",
+            "This profile keeps its own lens shapes, sizes, magnification, filter look and motion marks. Keys and when the marks hide stay the same for all profiles.",
+            "Dieses Profil behält eigene Lupenformen, Größen, Vergrößerung, Filter-Look und Bewegungsmarkierung. Die Tasten und wann die Markierung pausiert bleiben für alle Profile gleich.",
         )).changed() {
             let look = cfg.lenses();
             let active = cfg.active;
@@ -54,50 +54,96 @@ impl App {
         let width = if side_by_side { (ui.available_width() - theme::SP_4) / 2.0 } else { ui.available_width() }.min(520.0);
         // Edited as one copy, stored back where each part belongs (see Config::set_lenses).
         let mut look = cfg.lenses();
-        let wheel = &mut cfg.zoom_wheel;
-        let step = &mut cfg.hotkeys.zoom_step;
         if side_by_side {
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, &mut look, wheel, step, Bind::Zoom, width);
+                self.lens_card(ui, &mut look, cfg, Bind::Zoom, width);
                 ui.add_space(theme::SP_4);
-                self.lens_card(ui, &mut look, wheel, step, Bind::Invert, width);
+                self.lens_card(ui, &mut look, cfg, Bind::Invert, width);
             });
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, &mut look, wheel, step, Bind::Filter, width);
+                self.lens_card(ui, &mut look, cfg, Bind::Filter, width);
                 ui.add_space(theme::SP_4);
                 look_card(ui, &mut look.grade, width);
             });
         } else {
-            self.lens_card(ui, &mut look, wheel, step, Bind::Zoom, width);
-            self.lens_card(ui, &mut look, wheel, step, Bind::Invert, width);
-            self.lens_card(ui, &mut look, wheel, step, Bind::Filter, width);
+            self.lens_card(ui, &mut look, cfg, Bind::Zoom, width);
+            self.lens_card(ui, &mut look, cfg, Bind::Invert, width);
+            self.lens_card(ui, &mut look, cfg, Bind::Filter, width);
             look_card(ui, &mut look.grade, width);
         }
+        self.lens_card(ui, &mut look, cfg, Bind::Motion, width);
         cfg.set_lenses(look);
     }
 
-    /// `step_key` is the zoom step key, shown only on the zoom card.
-    fn lens_card(&mut self, ui: &mut Ui, look: &mut LensLook, zoom_wheel: &mut bool, step_key: &mut Hotkey, bind: Bind, width: f32) {
+    /// The lens of `bind` in `look`. `cfg` holds what only one card shows and is not part of
+    /// a look: the zoom's wheel switch and step key, the motion lens's pauses.
+    fn lens_card(&mut self, ui: &mut Ui, look: &mut LensLook, cfg: &mut Config, bind: Bind, width: f32) {
         ui.vertical(|ui| {
             ui.set_width(width);
             card_full(ui, |ui| {
                 let (lens, ic, title, color, id) = match bind {
                     Bind::Zoom => (&mut look.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, "zoom"),
                     Bind::Invert => (&mut look.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, "invert"),
-                    _ => (&mut look.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter"),
+                    Bind::Filter => (&mut look.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter"),
+                    _ => (&mut look.motion, icon::MOTION, t("Motion", "Bewegung"), render::MOTION_PREVIEW, "motion"),
                 };
                 lens_title(ui, ic, title, color);
-                lens_editor(ui, id, lens, bind == Bind::Zoom);
+                if bind == Bind::Motion {
+                    hint(ui, t(
+                        "Marks in the tint what changed since the last frame, over the live screen. Needs the GPU path; on the CPU fallback (Remote Desktop) only the border shows.",
+                        "Markiert in der Farbe, was sich seit dem letzten Bild geändert hat, über dem laufenden Bild. Braucht den GPU-Weg; im CPU-Rückfall (Remote Desktop) erscheint nur der Rand.",
+                    ));
+                    ui.colored_label(theme::DANGER, t(
+                        "Only works while the view stands still: any camera movement changes the whole screen. Some games and anti-cheat systems may treat such aids as unfair; check their rules first.",
+                        "Wirkt nur, solange die Ansicht stillsteht: jede Kamerabewegung ändert den ganzen Bildschirm. Manche Spiele und Anti-Cheat-Systeme können solche Hilfen als unfair werten; prüfe vorher ihre Regeln.",
+                    ));
+                    ui.add_space(theme::SP_1);
+                }
+                lens_editor(ui, id, lens, bind);
                 if bind == Bind::Zoom {
-                    ui.checkbox(zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
+                    ui.checkbox(&mut cfg.zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
                 }
                 egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| {
                     self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key);
                     if bind == Bind::Zoom {
-                        self.key_button(ui, t("Key for 2x / 4x / 8x", "Taste für 2x / 4x / 8x"), Bind::ZoomStep, step_key);
+                        self.key_button(ui, t("Key for 2x / 4x / 8x", "Taste für 2x / 4x / 8x"), Bind::ZoomStep, &mut cfg.hotkeys.zoom_step);
                     }
                 });
+                if bind == Bind::Motion {
+                    self.motion_pause(ui, &mut cfg.motion_pause);
+                }
             });
+        });
+    }
+
+    /// When the motion marks hide: the camera moves, so the whole view would be marked.
+    fn motion_pause(&mut self, ui: &mut Ui, p: &mut MotionPause) {
+        ui.add_space(theme::SP_2);
+        ui.label(theme::section_title(t("Hide the marks while the view moves", "Markierung ausblenden, solange sich die Ansicht bewegt")));
+        egui::Grid::new("motion_pause").num_columns(3).show(ui, |ui| {
+            ui.label(t("Automatic", "Automatisch"));
+            ui.checkbox(&mut p.auto, t("when much of the lens changes at once", "wenn sich viel der Lupe auf einmal ändert"));
+            ui.end_row();
+            if p.auto {
+                ui.label(t("More than", "Mehr als"));
+                ui.add(egui::Slider::new(&mut p.share, config::MOTION_SHARE).suffix(" %"));
+                ui.end_row();
+            }
+            ui.label(t("Movement keys", "Bewegungstasten"));
+            ui.checkbox(&mut p.move_keys, t("while W, A, S or D is held", "solange W, A, S oder D gedrückt ist"));
+            ui.end_row();
+            for (i, key) in p.keys.iter_mut().enumerate() {
+                self.key_button(ui, &format!("{} {}", t("Also while held", "Auch solange gedrückt"), i + 1), Bind::MotionPause(i as u8), key);
+            }
+            ui.label(t("Mouse", "Maus"));
+            ui.checkbox(&mut p.mouse, t("while the mouse moves", "solange sich die Maus bewegt")).on_hover_text(t(
+                "Watches the mouse with a low-level mouse hook, the same as wheel zooming uses. Some anti-cheat systems dislike such hooks.",
+                "Beobachtet die Maus mit einem Low-Level-Maus-Hook, wie ihn auch das Zoomen per Mausrad nutzt. Manche Anti-Cheat-Systeme mögen solche Hooks nicht.",
+            ));
+            ui.end_row();
+            ui.label(t("Keep hidden for", "Danach noch ausblenden"));
+            ui.add(egui::Slider::new(&mut p.hold_ms, config::MOTION_HOLD_MS).suffix(" ms"));
+            ui.end_row();
         });
     }
 
@@ -326,7 +372,8 @@ fn full_size_slider(ui: &mut Ui, label: &str, half: &mut u32) {
     ui.end_row();
 }
 
-fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
+fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, bind: Bind) {
+    let zoom = bind == Bind::Zoom;
     theme::form_grid(id).show(ui, |ui| {
         ui.label(t("Shape", "Form"));
         ui.horizontal(|ui| {
@@ -391,6 +438,21 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
                 ui.end_row();
             }
         }
+        if bind == Bind::Motion {
+            color(ui, t("Tint", "Farbe"), &mut lens.tint);
+            ui.label(t("Strength", "Stärke"));
+            let strength = egui::Slider::new(&mut lens.tint[3], 0..=255)
+                .custom_formatter(|v, _| format!("{:.0} %", v / 2.55))
+                .custom_parser(|s| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| (v * 2.55).round()));
+            ui.add(strength);
+            ui.end_row();
+            ui.label(t("Sensitivity", "Empfindlichkeit"));
+            ui.add(egui::Slider::new(&mut lens.sensitivity, config::MOTION_SENSITIVITY).suffix(" %")).on_hover_text(t(
+                "Higher marks smaller changes, but also flicker and noise.",
+                "Höher markiert kleinere Änderungen, aber auch Flimmern und Rauschen.",
+            ));
+            ui.end_row();
+        }
         slider(ui, t("Border", "Rand"), &mut lens.border, config::LENS_BORDER);
         color(ui, t("Border color", "Randfarbe"), &mut lens.border_color);
         ui.label(t("Key mode", "Tastenmodus"));
@@ -445,16 +507,7 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
                     ui.add(egui::Slider::new(&mut g.highlight_width, config::HIGHLIGHT_WIDTH).suffix("°").step_by(1.0));
                     ui.end_row();
                 }
-                ui.label(t("Motion highlight", "Bewegung markieren"));
-                ui.checkbox(&mut g.motion, t("tint what changed since the last frame", "Geändertes seit dem letzten Bild einfärben"));
-                ui.end_row();
             });
-            if g.motion {
-                ui.colored_label(theme::DANGER, t(
-                    "Only works while the view stands still: any camera movement changes the whole screen. Some games and anti-cheat systems may treat such aids as unfair; check their rules first.",
-                    "Wirkt nur, solange die Ansicht stillsteht: jede Kamerabewegung ändert den ganzen Bildschirm. Manche Spiele und Anti-Cheat-Systeme können solche Hilfen als unfair werten; prüfe vorher ihre Regeln.",
-                ));
-            }
             egui::CollapsingHeader::new(t("Fine tuning", "Feinabstimmung")).id_salt("grade_fine").show(ui, |ui| {
                 theme::form_grid("grade").show(ui, |ui| {
                     ui.label(t("Auto contrast", "Auto-Kontrast"));
@@ -474,8 +527,8 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
                 });
             });
             hint(ui, t(
-                "Sharpness, outlines and the motion highlight need the GPU path; on the CPU fallback (Remote Desktop) they have no effect. Some games and leagues forbid such filters.",
-                "Schärfe, Konturen und Bewegung markieren brauchen den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirken sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
+                "Sharpness and outlines need the GPU path; on the CPU fallback (Remote Desktop) they have no effect. Some games and leagues forbid such filters.",
+                "Schärfe und Konturen brauchen den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirken sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
             ));
         });
     });

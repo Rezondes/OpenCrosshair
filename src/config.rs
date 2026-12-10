@@ -10,6 +10,7 @@ use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// RGBA, not premultiplied.
 pub type Rgba = [u8; 4];
@@ -55,6 +56,12 @@ pub const LENS_FADE_MS: RangeInclusive<u32> = 0..=300;
 pub const SONAR_SENSITIVITY: RangeInclusive<u32> = 1..=100;
 pub const SONAR_RADIUS: RangeInclusive<u32> = 20..=300;
 pub const SONAR_SIZE: RangeInclusive<u32> = 2..=30;
+/// Motion lens, in percent: higher marks smaller changes.
+pub const MOTION_SENSITIVITY: RangeInclusive<u32> = 1..=100;
+/// Share of the motion lens, in percent, that may change at once before the view counts as moving.
+pub const MOTION_SHARE: RangeInclusive<u32> = 5..=90;
+/// How long the motion marks stay hidden after the view stopped moving.
+pub const MOTION_HOLD_MS: RangeInclusive<u32> = 0..=1000;
 /// Layers per crosshair, kept small: each one is drawn on its own.
 pub const MAX_LAYERS: usize = 16;
 /// Layer sizes are smaller than the lines', so a layer at every limit, animated too,
@@ -246,6 +253,44 @@ pub struct Sonar {
 impl Default for Sonar {
     fn default() -> Self {
         Self { enabled: false, device: String::new(), sensitivity: 50, radius: 60, size: 6, color: [255, 170, 0, 255] }
+    }
+}
+
+/// When the motion lens hides its marks: while the camera moves the whole view changes,
+/// so everything would be marked. Global, like the keys.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct MotionPause {
+    /// While W, A, S or D is held.
+    pub move_keys: bool,
+    /// While one of these is held; key 0 is unused.
+    pub keys: [Hotkey; 3],
+    /// While the mouse moves (a low-level mouse hook counts its moves).
+    pub mouse: bool,
+    /// While more than `share` percent of the lens changed at once.
+    pub auto: bool,
+    pub share: u32,
+    /// The marks stay hidden this long after the last trigger ended, while the
+    /// previous frame catches up.
+    pub hold_ms: u32,
+}
+
+impl Default for MotionPause {
+    fn default() -> Self {
+        Self { move_keys: false, keys: [Hotkey::default(); 3], mouse: false, auto: true, share: 30, hold_ms: 250 }
+    }
+}
+
+impl MotionPause {
+    /// Whether the marks are hidden at `now`. The arguments say which triggers are on:
+    /// W, A, S or D held, one of `keys` held, the mouse moved, most of the lens changed.
+    /// `last` is when a chosen trigger was last on; it is updated here.
+    pub fn hides(&self, move_keys: bool, keys: bool, mouse: bool, auto: bool, last: &mut Option<Instant>, now: Instant) -> bool {
+        let on = (self.move_keys && move_keys) || keys || (self.mouse && mouse) || (self.auto && auto);
+        if on {
+            *last = Some(now);
+        }
+        last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(self.hold_ms as u64)) || on
     }
 }
 
@@ -781,7 +826,7 @@ impl LensPosition {
     }
 }
 
-/// Zoom, color inversion or filter lens around the screen center.
+/// Zoom, color inversion, filter or motion lens around the screen center.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Lens {
@@ -803,6 +848,10 @@ pub struct Lens {
     pub border_color: Rgba,
     pub mode: KeyMode,
     pub key: Hotkey,
+    /// Color of the marks; only the motion lens uses it.
+    pub tint: Rgba,
+    /// Higher marks smaller changes; only the motion lens uses it.
+    pub sensitivity: u32,
 }
 
 impl Default for Lens {
@@ -820,6 +869,8 @@ impl Default for Lens {
             border_color: [255, 255, 255, 200],
             mode: KeyMode::Hold,
             key: Hotkey::default(),
+            tint: [255, 0, 255, 255],
+            sensitivity: 90,
         }
     }
 }
@@ -861,9 +912,6 @@ pub struct ColorGrade {
     pub highlight_hue: f32,
     /// Hue range in degrees that stays vivid; it fades out over the same range again.
     pub highlight_width: f32,
-    /// Tints pixels that changed since the previous captured frame; GPU path only.
-    /// Useful only while the view stands still.
-    pub motion: bool,
 }
 
 impl ColorGrade {
@@ -879,7 +927,6 @@ impl ColorGrade {
         highlight: false,
         highlight_hue: 0.0,
         highlight_width: 40.0,
-        motion: false,
     };
 
     /// The tested looks, as (English name, German name, grade).
@@ -922,7 +969,7 @@ impl Default for ColorGrade {
     }
 }
 
-/// How the three lenses look. Their keys and key modes are always the global ones
+/// How the four lenses look. Their keys and key modes are always the global ones
 /// (`Config::zoom` and so on), so switching profiles never moves a key.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -931,6 +978,7 @@ pub struct LensLook {
     pub invert: Lens,
     pub filter: Lens,
     pub grade: ColorGrade,
+    pub motion: Lens,
 }
 
 impl Default for LensLook {
@@ -952,12 +1000,28 @@ pub enum Bind {
     Zoom,
     Invert,
     Filter,
+    Motion,
     /// Steps the zoom magnification through `ZOOM_STEPS`.
     ZoomStep,
+    /// Hides the motion lens marks while held (`MotionPause::keys`); no action of its own.
+    MotionPause(u8),
 }
 
 impl Bind {
-    pub const ALL: [Bind; 8] = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::Zoom, Bind::Invert, Bind::Filter, Bind::ZoomStep];
+    pub const ALL: [Bind; 12] = [
+        Bind::ToggleCrosshair,
+        Bind::NextProfile,
+        Bind::PrevProfile,
+        Bind::OpenSettings,
+        Bind::Zoom,
+        Bind::Invert,
+        Bind::Filter,
+        Bind::Motion,
+        Bind::ZoomStep,
+        Bind::MotionPause(0),
+        Bind::MotionPause(1),
+        Bind::MotionPause(2),
+    ];
 }
 
 /// Magnifications the zoom step key cycles through.
@@ -1007,6 +1071,9 @@ pub struct Config {
     pub invert: Lens,
     pub filter: Lens,
     pub grade: ColorGrade,
+    /// Marks what changed since the previous frame; GPU path only.
+    pub motion: Lens,
+    pub motion_pause: MotionPause,
     /// How long the lenses take to fade in and out.
     pub lens_fade_ms: u32,
     /// A new magnification glides in instead of jumping. Only the shown value moves.
@@ -1037,6 +1104,8 @@ impl Default for Config {
             invert: Lens { radius: 100, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             filter: Lens { shape: LensShape::Rect, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             grade: ColorGrade::default(),
+            motion: Lens { radius: 200, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            motion_pause: MotionPause::default(),
             lens_fade_ms: 80,
             smooth_zoom: true,
             zoom_wheel: true,
@@ -1087,6 +1156,7 @@ impl Crosshair {
             l.invert.sanitize();
             l.filter.sanitize();
             l.grade.sanitize();
+            l.motion.sanitize();
         }
         let img = &mut self.image;
         img.scale = clamp_to(finite_or(img.scale, 1.0), &IMAGE_SCALE);
@@ -1277,6 +1347,7 @@ impl Lens {
         self.factor = if self.factor.is_finite() { clamp_to(self.factor, &ZOOM_FACTOR) } else { 2.0 };
         self.border = clamp_to(self.border, &LENS_BORDER);
         self.margin = clamp_to(self.margin, &LENS_MARGIN);
+        self.sensitivity = clamp_to(self.sensitivity, &MOTION_SENSITIVITY);
     }
 }
 
@@ -1292,6 +1363,10 @@ impl Config {
         self.invert.sanitize();
         self.filter.sanitize();
         self.grade.sanitize();
+        self.motion.sanitize();
+        let p = &mut self.motion_pause;
+        p.share = clamp_to(p.share, &MOTION_SHARE);
+        p.hold_ms = clamp_to(p.hold_ms, &MOTION_HOLD_MS);
         self.lens_fade_ms = clamp_to(self.lens_fade_ms, &LENS_FADE_MS);
         let s = &mut self.sonar;
         s.sensitivity = clamp_to(s.sensitivity, &SONAR_SENSITIVITY);
@@ -1315,15 +1390,17 @@ impl Config {
             Bind::Zoom => &mut self.zoom.key,
             Bind::Invert => &mut self.invert.key,
             Bind::Filter => &mut self.filter.key,
+            Bind::Motion => &mut self.motion.key,
             Bind::ZoomStep => &mut h.zoom_step,
+            Bind::MotionPause(i) => &mut self.motion_pause.keys[i as usize],
         }
     }
 
     /// Every binding, in `Bind::ALL` order (the overlay reads this every tick, so
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
-        let h = &self.hotkeys;
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, h.zoom_step]
+        let (h, p) = (&self.hotkeys, &self.motion_pause.keys);
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2]]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -1352,9 +1429,9 @@ impl Config {
     /// The lenses in use: the active profile's own look if it has one, else the
     /// global look, with the global keys and key modes either way.
     pub fn lenses(&self) -> LensLook {
-        let global = LensLook { zoom: self.zoom, invert: self.invert, filter: self.filter, grade: self.grade };
+        let global = LensLook { zoom: self.zoom, invert: self.invert, filter: self.filter, grade: self.grade, motion: self.motion };
         let Some(mut own) = self.crosshair().lenses else { return global };
-        for (o, g) in [(&mut own.zoom, &global.zoom), (&mut own.invert, &global.invert), (&mut own.filter, &global.filter)] {
+        for (o, g) in [(&mut own.zoom, &global.zoom), (&mut own.invert, &global.invert), (&mut own.filter, &global.filter), (&mut own.motion, &global.motion)] {
             (o.key, o.mode) = (g.key, g.mode);
         }
         own
@@ -1363,12 +1440,12 @@ impl Config {
     /// Stores an edited [`Config::lenses`]: keys and key modes globally, the look
     /// where it came from (the active profile or the global one).
     pub fn set_lenses(&mut self, look: LensLook) {
-        for (g, l) in [(&mut self.zoom, &look.zoom), (&mut self.invert, &look.invert), (&mut self.filter, &look.filter)] {
+        for (g, l) in [(&mut self.zoom, &look.zoom), (&mut self.invert, &look.invert), (&mut self.filter, &look.filter), (&mut self.motion, &look.motion)] {
             (g.key, g.mode) = (l.key, l.mode);
         }
         match &mut self.profiles[self.active].lenses {
             Some(own) => *own = look,
-            None => (self.zoom, self.invert, self.filter, self.grade) = (look.zoom, look.invert, look.filter, look.grade),
+            None => (self.zoom, self.invert, self.filter, self.grade, self.motion) = (look.zoom, look.invert, look.filter, look.grade, look.motion),
         }
     }
 
@@ -1385,7 +1462,7 @@ impl Config {
 
     fn load_from(path: &std::path::Path) -> (Self, bool) {
         let mut cfg = match read_retrying(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            Ok(bytes) => Self::parse(&bytes).unwrap_or_else(|_| {
                 let _ = std::fs::copy(path, path.with_extension("json.bak"));
                 Config::default()
             }),
@@ -1400,6 +1477,19 @@ impl Config {
         };
         cfg.sanitize();
         (cfg, true)
+    }
+
+    /// Reads a config file. The motion highlight used to be a switch of the global filter
+    /// look (`"grade": {"motion": true}`) that showed inside the filter lens; that becomes
+    /// the motion lens on the filter's key, shape and size. A profile's own look drops it.
+    fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
+        let mut cfg: Config = serde_json::from_slice(bytes)?;
+        let old: serde_json::Value = serde_json::from_slice(bytes)?;
+        if old["grade"]["motion"] == true {
+            let f = cfg.filter;
+            cfg.motion = Lens { shape: f.shape, radius: f.radius, half_width: f.half_width, half_height: f.half_height, mode: f.mode, key: f.key, ..cfg.motion };
+        }
+        Ok(cfg)
     }
 
     fn sanitized_default() -> Self {
@@ -1582,15 +1672,16 @@ mod tests {
         assert!(ROTATION.contains(&c.rotation));
 
         let end = *LENS_RADIUS.end();
-        let mut lens = Lens { radius: end, half_width: end, half_height: end, border: *LENS_BORDER.end(), margin: *LENS_MARGIN.end(), ..Lens::default() };
+        let mut lens = Lens { radius: end, half_width: end, half_height: end, border: *LENS_BORDER.end(), margin: *LENS_MARGIN.end(), sensitivity: *MOTION_SENSITIVITY.end(), ..Lens::default() };
         let before = lens;
         lens.sanitize();
         assert_eq!(lens, before);
 
         let sonar = Sonar { sensitivity: *SONAR_SENSITIVITY.end(), radius: *SONAR_RADIUS.end(), size: *SONAR_SIZE.end(), ..Sonar::default() };
-        let mut cfg = Config { sonar: sonar.clone(), ..Config::default() };
+        let motion_pause = MotionPause { share: *MOTION_SHARE.end(), hold_ms: *MOTION_HOLD_MS.end(), ..MotionPause::default() };
+        let mut cfg = Config { sonar: sonar.clone(), motion_pause, ..Config::default() };
         cfg.sanitize();
-        assert_eq!(cfg.sonar, sonar);
+        assert_eq!((cfg.sonar, cfg.motion_pause), (sonar, motion_pause));
     }
 
     #[test]
@@ -1782,6 +1873,39 @@ mod tests {
         assert_eq!(cfg.zoom.key.key, 0x41 + 4);
         assert_eq!(cfg.invert.key.key, 0x41 + 5);
         assert_eq!(cfg.filter.key.key, 0x41 + 6);
+        assert_eq!(cfg.motion.key.key, 0x41 + 7);
+        assert_eq!(cfg.motion_pause.keys.map(|k| k.key), [0x41 + 9, 0x41 + 10, 0x41 + 11]);
+    }
+
+    #[test]
+    fn motion_marks_hide_while_a_chosen_trigger_is_on_and_a_moment_after() {
+        let p = MotionPause { move_keys: true, mouse: false, auto: true, hold_ms: 250, ..MotionPause::default() };
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut last = None;
+        assert!(!p.hides(false, false, false, false, &mut last, at(0)), "nothing on: shown");
+        assert!(!p.hides(false, false, true, false, &mut last, at(0)), "the mouse is not chosen");
+        assert!(p.hides(true, false, false, false, &mut last, at(10)), "W held");
+        assert!(p.hides(false, false, false, false, &mut last, at(250)), "still hidden 240 ms after");
+        assert!(!p.hides(false, false, false, false, &mut last, at(261)), "shown again after 250 ms");
+        assert!(p.hides(false, true, false, false, &mut last, at(300)), "a chosen key held");
+        assert!(p.hides(false, false, false, true, &mut last, at(600)), "most of the lens changed");
+        let off = MotionPause { auto: false, hold_ms: 0, ..p };
+        let mut last = None;
+        assert!(!off.hides(false, false, false, true, &mut last, at(0)), "automatic off");
+        assert!(off.hides(true, false, false, false, &mut last, at(0)) && !off.hides(false, false, false, false, &mut last, at(1)), "no hold");
+    }
+
+    #[test]
+    fn an_old_motion_highlight_becomes_the_motion_lens_on_the_filter_key() {
+        let old = br#"{"filter":{"shape":"Circle","radius":90,"key":{"key":70},"mode":"Hold"},"grade":{"motion":true,"gamma":1.2},
+            "profiles":[{"name":"Own","lenses":{"grade":{"motion":true}}}]}"#;
+        let cfg = Config::parse(old).unwrap();
+        assert_eq!((cfg.motion.shape, cfg.motion.radius, cfg.motion.key, cfg.motion.mode), (LensShape::Circle, 90, Hotkey::new(70), KeyMode::Hold));
+        assert_eq!((cfg.grade.gamma, cfg.motion.tint, cfg.motion_pause), (1.2, Lens::default().tint, MotionPause::default()));
+        assert_eq!(cfg.profiles[0].lenses.unwrap().motion, LensLook::default().motion, "a profile's own look drops it");
+        let off = Config::parse(br#"{"grade":{"motion":false}}"#).unwrap();
+        assert_eq!(off.motion, Config::default().motion);
     }
 
     #[test]
@@ -1818,6 +1942,7 @@ mod tests {
         assert_eq!(cfg.filter, Config::default().filter);
         assert_eq!(cfg.grade, ColorGrade::default());
         assert_eq!(cfg.sonar, Sonar::default(), "written before the sonar: off");
+        assert_eq!((cfg.motion, cfg.motion_pause), (Config::default().motion, MotionPause::default()), "written before the motion lens");
         let mut hostile: Config = serde_json::from_str(r#"{"sonar":{"enabled":true,"radius":99999,"size":0}}"#).unwrap();
         hostile.sanitize();
         assert_eq!((hostile.sonar.enabled, hostile.sonar.radius, hostile.sonar.size, hostile.sonar.sensitivity), (true, *SONAR_RADIUS.end(), *SONAR_SIZE.start(), 50));

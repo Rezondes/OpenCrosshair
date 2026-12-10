@@ -16,6 +16,7 @@ pub struct State {
     pub zoom_on: bool,
     pub invert_on: bool,
     pub filter_on: bool,
+    pub motion_on: bool,
     /// The settings window is waiting for a key to bind.
     pub binding: bool,
     /// A text field in the settings window has keyboard focus.
@@ -84,7 +85,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, binding: false, typing: false, lens_preview: false, profile_switched: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, motion_on: false, binding: false, typing: false, lens_preview: false, profile_switched: false };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 

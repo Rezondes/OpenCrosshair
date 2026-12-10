@@ -60,6 +60,7 @@ pub mod icon {
     pub const ZOOM: char = '\u{E8A3}';
     pub const INVERT: char = '\u{E7A1}';
     pub const FILTER: char = '\u{E71C}';
+    pub const MOTION: char = '\u{E890}';
     pub const KEYBOARD: char = '\u{E765}';
     pub const SHARE: char = '\u{E72D}';
     pub const SETTINGS: char = '\u{E713}';

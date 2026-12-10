@@ -206,24 +206,31 @@ fn keyboard_key_name(vk: u32) -> String {
     }
 }
 
-/// Mouse wheel steps while the zoom lens is on. Polling cannot see the wheel, so a
-/// low-level mouse hook catches it, on a thread of its own: Windows waits for that
-/// hook on every mouse event, and the overlay loop may be busy for a few ms.
-/// While active, the wheel zooms and the program in front does not see it.
-pub mod wheel {
+/// Mouse wheel steps while the zoom lens is on, and mouse movement for the motion lens.
+/// Polling cannot see the wheel, and games with raw input keep the cursor still, so a
+/// low-level mouse hook catches both, on a thread of its own: Windows waits for that
+/// hook on every mouse event, and the overlay loop may be busy for a few ms. It goes in
+/// on the first use and stays until the program ends.
+/// While wheel zoom is on, the wheel zooms and the program in front does not see it.
+pub mod mouse {
     use std::sync::Once;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, WH_MOUSE_LL, WM_MOUSEWHEEL};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, WH_MOUSE_LL, WM_MOUSEMOVE, WM_MOUSEWHEEL};
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     /// Raw wheel delta, 120 per notch; high-resolution wheels send less.
     static DELTA: AtomicI32 = AtomicI32::new(0);
+    static WATCH_MOVES: AtomicBool = AtomicBool::new(false);
+    static MOVED: AtomicBool = AtomicBool::new(false);
     static START: Once = Once::new();
 
     unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
+            if code >= 0 && w == WM_MOUSEMOVE as WPARAM && WATCH_MOVES.load(Ordering::Relaxed) {
+                MOVED.store(true, Ordering::Relaxed);
+            }
             if code >= 0 && w == WM_MOUSEWHEEL as WPARAM && ACTIVE.load(Ordering::Relaxed) {
                 let delta = ((*(l as *const MSLLHOOKSTRUCT)).mouseData >> 16) as i16;
                 DELTA.fetch_add(delta as i32, Ordering::Relaxed);
@@ -233,23 +240,40 @@ pub mod wheel {
         }
     }
 
-    /// Turns wheel zooming on or off; the hook goes in on the first use.
-    pub fn set_active(on: bool) {
-        if on {
-            START.call_once(|| {
-                std::thread::spawn(|| unsafe {
-                    if SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0).is_null() {
-                        eprintln!("mouse wheel hook refused; the wheel will not zoom");
-                        return;
-                    }
-                    let mut msg: MSG = std::mem::zeroed();
-                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
-                });
+    fn install() {
+        START.call_once(|| {
+            std::thread::spawn(|| unsafe {
+                if SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0).is_null() {
+                    eprintln!("mouse hook refused; the wheel will not zoom and mouse moves go unseen");
+                    return;
+                }
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
             });
+        });
+    }
+
+    /// Turns wheel zooming on or off.
+    pub fn set_wheel_zoom(on: bool) {
+        if on {
+            install();
         }
         if !ACTIVE.swap(on, Ordering::Relaxed) {
             DELTA.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Turns noting mouse movement (see [`moved`]) on or off.
+    pub fn watch_moves(on: bool) {
+        if on {
+            install();
+        }
+        WATCH_MOVES.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the mouse moved since the last call while watched.
+    pub fn moved() -> bool {
+        MOVED.swap(false, Ordering::Relaxed)
     }
 
     /// Whole notches turned since the last call, up positive; the rest carries over.
@@ -263,13 +287,13 @@ pub mod wheel {
     #[ignore = "injects mouse input"]
     fn the_hook_catches_a_wheel_notch() {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput};
-        set_active(true);
+        set_wheel_zoom(true);
         std::thread::sleep(std::time::Duration::from_millis(200)); // hook thread starts
         DELTA.store(0, Ordering::Relaxed);
         let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: 120, dwFlags: MOUSEEVENTF_WHEEL, ..unsafe { std::mem::zeroed() } } } };
         unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
         std::thread::sleep(std::time::Duration::from_millis(200));
-        set_active(false);
+        set_wheel_zoom(false);
         assert_eq!(take_notches(), 1);
     }
 

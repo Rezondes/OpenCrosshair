@@ -1,6 +1,6 @@
 //! The GPU lens path: Desktop Duplication hands the monitor over as a Direct3D 11
-//! texture, one pixel shader applies filter, inversion and zoom (the twin of
-//! `render::lenses`), and DirectComposition shows the result in a click-through
+//! texture, one pixel shader applies filter, inversion, motion marks and zoom (the twin
+//! of `render::lenses`, which skips the marks), and DirectComposition shows the result in a click-through
 //! window that is excluded from capture, so the lens never captures itself.
 //!
 //! Anything unusual (Remote Desktop, a rotated monitor, a mode change, the lock
@@ -23,18 +23,21 @@ use windows::core::*;
 const HLSL: &str = r#"
 Texture2D<float4> screen : register(t0);
 Texture2D<float4> cross : register(t1);
-Texture2D<float4> previous : register(t2); // the frame captured before `screen`, bound only for the motion highlight
+Texture2D<float4> previous : register(t2); // the frame captured before `screen`, bound only for the motion lens
+Texture2D<float4> changedShare : register(t3); // 1 x 1 from share_ps: how much of the motion lens changed
 cbuffer P : register(b0) {
     float2 outCenter; float2 srcCenter; // outCenter: render::Sizes::center
     float2 srcSize; float2 crossSize;
     float factor; float crossExt; float levelsLo; float levelsHi;
     float contrast; float brightness; float gamma; float saturation;
     float sharpness; float hdrWhite; float opacity; float smoothing; // hdrWhite: SDR white in scRGB units, 0 for SDR; smoothing: config::Smoothing in order
-    float4 lens[3];   // zoom, invert, filter: shape (0 off, 1 circle, 2 rect), half width, half height, border
-    float4 border[3]; // premultiplied border colors
+    float4 lens[4];   // zoom, invert, filter, motion: shape (0 off, 1 circle, 2 rect), half width, half height, border
+    float4 border[4]; // premultiplied border colors
     float4 vision[3]; // daltonization matrix rows
     float4 highlight; // on, hue, width
-    float4 extra;     // edge outline strength, motion highlight on, middle of the zoom lens from the screen center (render::Sizes::zoom_at)
+    float4 extra;     // edge outline strength, unused, middle of the zoom lens from the screen center (render::Sizes::zoom_at)
+    float4 tint;      // premultiplied color of the motion marks; 0 shows none
+    float4 motion;    // change that starts to count, largest changed share of the lens before the view counts as moving (1: any)
 };
 static const float3 LUMA = float3(0.299, 0.587, 0.114);
 // The CPU twin adds the same nudge, so a quotient a hair below .5 rounds alike.
@@ -98,10 +101,10 @@ float3 outline(float3 c, float2 s) {
     // Auto contrast stretches the image, so the edges are measured on the same scale.
     return lerp(c, 1, saturate(length(g) * 2 / (levelsHi - levelsLo)) * extra.x);
 }
-// Pixels that differ from the previous frame turn magenta, the more the stronger the change.
-float3 motion(float3 c, float2 s) {
+// How strongly the screen at s changed since the previous frame, 0..1.
+float moved(float2 s) {
     float3 d = abs(load(s) - loadFrom(previous, s));
-    return lerp(c, float3(1, 0, 1), saturate((max(d.r, max(d.g, d.b)) - 0.03) * 8));
+    return saturate((max(d.r, max(d.g, d.b)) - motion.x) * 8);
 }
 float4 over(float4 dst, float4 src) { return src + dst * (1 - src.a); }
 // Zoom smoothing. Positions are in screen pixels from the center, a whole number at a pixel center.
@@ -165,17 +168,19 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             if (sharpness > 0) c = sharpen(c, s);
             c = grade(c);
             if (extra.x > 0) c = outline(c, s);
-            if (extra.y > 0) c = motion(c, s);
         }
         if (inInvert) c = 1 - c;
         px = float4(c, 1);
-        if (inZoom && crossSize.x > 0) {
-            float2 u = floor(z / factor + crossExt + 0.5 + NUDGE);
-            if (all(u >= 0) && all(u < crossSize)) px = over(px, cross.Load(int3(u, 0)));
-        }
+    }
+    // The marks lie over the other lenses, or over the live screen outside them; none while
+    // most of the lens changed at once (the camera moves).
+    if (tint.a > 0 && inside(lens[3], s) && changedShare.Load(int3(0, 0, 0)).r <= motion.y) px = over(px, tint * moved(s));
+    if (inZoom && crossSize.x > 0) {
+        float2 u = floor(z / factor + crossExt + 0.5 + NUDGE);
+        if (all(u >= 0) && all(u < crossSize)) px = over(px, cross.Load(int3(u, 0)));
     }
     float scale = inZoom ? factor : 1;
-    [unroll] for (int i = 0; i < 3; i++) {
+    [unroll] for (int i = 0; i < 4; i++) {
         if (lens[i].x > 0.5 && lens[i].w > 0) {
             float e = outside(lens[i], (i == 0 || inZoom) ? z : d, i == 0 ? 1 : scale) + 0.5;
             float cov = saturate(e) - saturate(e - lens[i].w);
@@ -190,6 +195,22 @@ float4 luma_ps(float4 pos : SV_Position) : SV_Target {
     float2 t = (floor(pos.xy) + 0.5) / 64 * 2 - 1;
     float2 s = sign(t) * floor(abs(t * lens[2].yz) + 0.5);
     return dot(load(s), LUMA).xxxx;
+}
+
+// Motion lens: the share of a 16 x 16 grid over it that changed since the previous frame.
+float4 share_ps(float4 pos : SV_Position) : SV_Target {
+    float changed = 0, n = 0;
+    [loop] for (int y = 0; y < 16; y++) {
+        [loop] for (int x = 0; x < 16; x++) {
+            float2 t = (float2(x, y) + 0.5) / 16 * 2 - 1;
+            float2 s = sign(t) * floor(abs(t * lens[3].yz) + 0.5);
+            if (outside(lens[3], s, 1) <= 0) {
+                n += 1;
+                if (moved(s) > 0) changed += 1;
+            }
+        }
+    }
+    return (changed / max(n, 1)).xxxx;
 }
 "#;
 
@@ -216,11 +237,13 @@ struct Constants {
     hdr_white: f32,
     opacity: f32,
     smoothing: f32,
-    lens: [[f32; 4]; 3],
-    border: [[f32; 4]; 3],
+    lens: [[f32; 4]; 4],
+    border: [[f32; 4]; 4],
     vision: [[f32; 4]; 3],
     highlight: [f32; 4],
     extra: [f32; 4],
+    tint: [f32; 4],
+    motion: [f32; 4],
 }
 
 impl Constants {
@@ -244,12 +267,12 @@ impl Constants {
             opacity: p.opacity,
             smoothing: p.zoom.map_or(0.0, |z| z.smoothing as u8 as f32),
             highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
-            extra: [g.edges, g.motion as u8 as f32, sizes.zoom_at.0 as f32, sizes.zoom_at.1 as f32],
+            extra: [g.edges, 0.0, sizes.zoom_at.0 as f32, sizes.zoom_at.1 as f32],
             ..Default::default()
         };
         let m = crate::render::vision_matrix(g.color_vision);
         c.vision = m.map(|row| [row[0], row[1], row[2], 0.0]);
-        for (i, lens) in [p.zoom, p.invert, p.filter].into_iter().enumerate() {
+        for (i, lens) in [p.zoom, p.invert, p.filter, p.motion].into_iter().enumerate() {
             if let Some(l) = lens {
                 let (w, h) = l.half();
                 let shape = match l.shape {
@@ -257,9 +280,13 @@ impl Constants {
                     crate::config::LensShape::Rect => 2.0,
                 };
                 c.lens[i] = [shape, w as f32, h as f32, l.border as f32];
-                let [r, g, b, a] = l.border_color.map(|v| v as f32 / 255.0);
-                c.border[i] = [r * a, g * a, b * a, a];
+                c.border[i] = crate::render::premultiplied(l.border_color, 1.0);
             }
+        }
+        if let Some(m) = p.motion {
+            c.tint = crate::render::premultiplied(m.tint, 1.0);
+            // Sensitivity 90 % counts a change of more than 3 % of the full range; any share may change.
+            c.motion = [100u32.saturating_sub(m.sensitivity) as f32 * 0.003, 1.0, 0.0, 0.0];
         }
         c
     }
@@ -318,6 +345,47 @@ fn staging(desc: D3D11_TEXTURE2D_DESC) -> D3D11_TEXTURE2D_DESC {
     D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc }
 }
 
+/// A small square render target the CPU reads back a few frames late. DXGI lets the GPU
+/// run up to three frames behind, so the ring is one deeper and the CPU never waits for it.
+struct Readback {
+    tex: ID3D11Texture2D,
+    target: ID3D11RenderTargetView,
+    view: ID3D11ShaderResourceView,
+    staging: [ID3D11Texture2D; 4],
+    frame: usize,
+}
+
+impl Readback {
+    fn new(dev: &ID3D11Device, side: u32) -> Result<Self> {
+        let desc = desc_2d((side, side), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_FLAG(D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0));
+        let tex = texture(dev, &desc, None)?;
+        let [a, b, c, d] = [(); 4].map(|_| texture(dev, &staging(desc), None));
+        Ok(Self { target: target_view(dev, &tex)?, view: shader_view(dev, &tex)?, staging: [a?, b?, c?, d?], frame: 0, tex })
+    }
+
+    /// Queues what was just drawn into the target and returns the red channel of the
+    /// oldest queued image, row by row, if the GPU has it ready.
+    fn read(&mut self, ctx: &ID3D11DeviceContext) -> Option<Vec<u8>> {
+        self.frame += 1;
+        let n = self.staging.len();
+        let (now, last) = (&self.staging[self.frame % n], &self.staging[(self.frame + 1) % n]);
+        unsafe {
+            ctx.CopyResource(now, &self.tex);
+            if self.frame < n {
+                return None;
+            }
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            self.tex.GetDesc(&mut d);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(last, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)).ok()?;
+            let rows = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * (d.Height - 1) + d.Width * 4) as usize);
+            let out = rows.chunks(m.RowPitch as usize).flat_map(|r| r[..(d.Width * 4) as usize].iter().step_by(4).copied()).collect();
+            ctx.Unmap(last, 0);
+            Some(out)
+        }
+    }
+}
+
 /// Device, shaders and the crosshair texture; draws into any render target.
 struct Renderer {
     dev: ID3D11Device,
@@ -325,16 +393,16 @@ struct Renderer {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     luma_ps: ID3D11PixelShader,
+    share_ps: ID3D11PixelShader,
     cb: ID3D11Buffer,
     cross: Option<(ID3D11ShaderResourceView, u32)>,
     /// Bumped on every crosshair upload.
     cross_rev: u64,
-    luma: ID3D11RenderTargetView,
-    luma_tex: ID3D11Texture2D,
-    /// Auto-levels readback. DXGI lets the GPU run up to three frames behind, so the
-    /// ring is one deeper and the CPU never waits for it.
-    luma_staging: [ID3D11Texture2D; 4],
-    frame: usize,
+    /// Auto-levels samples.
+    luma: Readback,
+    /// How much of the motion lens changed, 1 x 1: the lens shader reads it in the same
+    /// frame, the CPU a few frames later.
+    share: Readback,
 }
 
 impl Renderer {
@@ -345,20 +413,16 @@ impl Renderer {
             let adapter: Option<IDXGIAdapter> = adapter.map(|a| a.cast()).transpose()?;
             D3D11CreateDevice(adapter.as_ref(), driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
             let (dev, ctx): (ID3D11Device, ID3D11DeviceContext) = (dev.unwrap(), ctx.unwrap());
-            let (mut vs, mut ps, mut luma_ps) = (None, None, None);
+            let (mut vs, mut ps, mut luma_ps, mut share_ps) = (None, None, None, None);
             dev.CreateVertexShader(&compile("vs", "vs_4_0")?, None, Some(&mut vs))?;
             dev.CreatePixelShader(&compile("ps", "ps_4_0")?, None, Some(&mut ps))?;
             dev.CreatePixelShader(&compile("luma_ps", "ps_4_0")?, None, Some(&mut luma_ps))?;
+            dev.CreatePixelShader(&compile("share_ps", "ps_4_0")?, None, Some(&mut share_ps))?;
             let cb_desc = D3D11_BUFFER_DESC { ByteWidth: size_of::<Constants>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             let mut cb = None;
             dev.CreateBuffer(&cb_desc, None, Some(&mut cb))?;
-            let luma_desc = desc_2d((LUMA_SIDE, LUMA_SIDE), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
-            let luma_tex = texture(&dev, &luma_desc, None)?;
-            let luma = target_view(&dev, &luma_tex)?;
-            let luma_staging = [(); 4].map(|_| texture(&dev, &staging(luma_desc), None));
-            let [a, b, c, d] = luma_staging;
-            let luma_staging = [a?, b?, c?, d?];
-            Ok(Self { vs: vs.unwrap(), ps: ps.unwrap(), luma_ps: luma_ps.unwrap(), cb: cb.unwrap(), cross: None, cross_rev: 0, luma, luma_tex, luma_staging, frame: 0, dev, ctx })
+            let (luma, share) = (Readback::new(&dev, LUMA_SIDE)?, Readback::new(&dev, 1)?);
+            Ok(Self { vs: vs.unwrap(), ps: ps.unwrap(), luma_ps: luma_ps.unwrap(), share_ps: share_ps.unwrap(), cb: cb.unwrap(), cross: None, cross_rev: 0, luma, share, dev, ctx })
         }
     }
 
@@ -375,7 +439,8 @@ impl Renderer {
         Constants::new(p, sizes, src_center, src_size, self.cross.as_ref().filter(|_| with_cross).map(|c| c.1))
     }
 
-    fn bind(&self, c: &Constants, screen: &ID3D11ShaderResourceView, previous: Option<&ID3D11ShaderResourceView>, target: &ID3D11RenderTargetView, size: (u32, u32), ps: &ID3D11PixelShader) {
+    /// `views`: the previous frame and the changed share for the motion lens, where used.
+    fn bind(&self, c: &Constants, screen: &ID3D11ShaderResourceView, views: [Option<&ID3D11ShaderResourceView>; 2], target: &ID3D11RenderTargetView, size: (u32, u32), ps: &ID3D11PixelShader) {
         unsafe {
             let ctx = &self.ctx;
             ctx.UpdateSubresource(&self.cb, 0, None, c as *const _ as _, 0, 0);
@@ -384,35 +449,28 @@ impl Renderer {
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(ps, None);
-            ctx.PSSetShaderResources(0, Some(&[Some(screen.clone()), self.cross.as_ref().map(|c| c.0.clone()), previous.cloned()]));
+            ctx.PSSetShaderResources(0, Some(&[Some(screen.clone()), self.cross.as_ref().map(|c| c.0.clone()), views[0].cloned(), views[1].cloned()]));
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
             ctx.Draw(3, 0);
         }
     }
 
     fn draw(&self, c: &Constants, screen: &ID3D11ShaderResourceView, previous: Option<&ID3D11ShaderResourceView>, target: &ID3D11RenderTargetView, size: (u32, u32)) {
-        self.bind(c, screen, previous, target, size, &self.ps);
+        self.bind(c, screen, [previous, Some(&self.share.view)], target, size, &self.ps);
     }
 
     /// Queues this frame's auto-levels samples and returns the oldest queued ones,
     /// if the GPU has them ready.
     fn luma_samples(&mut self, c: &Constants, screen: &ID3D11ShaderResourceView) -> Option<Vec<u8>> {
-        self.bind(c, screen, None, &self.luma, (LUMA_SIDE, LUMA_SIDE), &self.luma_ps);
-        self.frame += 1;
-        let n = self.luma_staging.len();
-        let (now, last) = (&self.luma_staging[self.frame % n], &self.luma_staging[(self.frame + 1) % n]);
-        unsafe {
-            self.ctx.CopyResource(now, &self.luma_tex);
-            if self.frame < n {
-                return None;
-            }
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(last, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)).ok()?;
-            let rows = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * LUMA_SIDE) as usize);
-            let out = rows.chunks(m.RowPitch as usize).flat_map(|r| r[..(LUMA_SIDE * 4) as usize].iter().step_by(4).copied()).collect();
-            self.ctx.Unmap(last, 0);
-            Some(out)
-        }
+        self.bind(c, screen, [None, None], &self.luma.target, (LUMA_SIDE, LUMA_SIDE), &self.luma_ps);
+        self.luma.read(&self.ctx)
+    }
+
+    /// Measures how much of the motion lens changed since `previous`, for `draw` in this
+    /// frame; returns the share measured a few frames ago, if the GPU has it ready.
+    fn changed_share(&mut self, c: &Constants, screen: &ID3D11ShaderResourceView, previous: &ID3D11ShaderResourceView) -> Option<f32> {
+        self.bind(c, screen, [Some(previous), None], &self.share.target, (1, 1), &self.share_ps);
+        self.share.read(&self.ctx).map(|v| v[0] as f32 / 255.0)
     }
 }
 
@@ -574,7 +632,7 @@ pub struct GpuLens {
     dup: IDXGIOutputDuplication,
     /// Last captured desktop image; Desktop Duplication only reports changes.
     desktop: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, (i32, i32))>,
-    /// The image captured before `desktop`, kept only while the motion highlight is on.
+    /// The image captured before `desktop`, kept only while the motion lens is on.
     previous: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     /// When `desktop` last got a new image; `previous` differs from it while set.
     moved: Option<std::time::Instant>,
@@ -587,6 +645,8 @@ pub struct GpuLens {
     window: Window,
     /// What the window shows now, to skip redrawing an unchanged lens.
     drawn: Option<(Constants, (i32, i32), Sizes, u64)>,
+    /// Most of the motion lens changed at once a few frames ago: the view moves.
+    moving: bool,
 }
 
 impl GpuLens {
@@ -616,7 +676,7 @@ impl GpuLens {
                         return Err(Error::new(E_NOTIMPL, "rotated monitor"));
                     }
                     let window = Window::new(&renderer.dev, &factory)?;
-                    return Ok(Self { renderer, dup, desktop: None, previous: None, moved: None, origin: (r.left, r.top), device, hdr_white: 0.0, window, drawn: None });
+                    return Ok(Self { renderer, dup, desktop: None, previous: None, moved: None, origin: (r.left, r.top), device, hdr_white: 0.0, window, drawn: None, moving: false });
                 }
             }
             Err(Error::new(E_FAIL, "no output holds the screen center"))
@@ -661,7 +721,7 @@ impl GpuLens {
                 }
                 // Always copied (cheap, on the GPU), so a lens that grows never shows stale pixels.
                 self.renderer.ctx.CopyResource(&self.desktop.as_ref().unwrap().0, &frame);
-                // With the motion highlight a change anywhere can clear the old marks in the lens.
+                // With the motion lens a change anywhere can clear the old marks in it.
                 Ok(first || self.previous.is_some() || self.changed_inside(&info, region))
             });
             self.dup.ReleaseFrame()?;
@@ -672,7 +732,7 @@ impl GpuLens {
         }
     }
 
-    /// Keeps the previous image while the motion highlight is on, else frees it. A new
+    /// Keeps the previous image while the motion lens is on, else frees it. A new
     /// one starts as a copy of the current image, so nothing flashes up.
     fn track_motion(&mut self, on: bool) -> Result<()> {
         if !on {
@@ -688,7 +748,7 @@ impl GpuLens {
     }
 
     /// On a screen that stood still for a moment the previous image catches up with the
-    /// current one, so the highlight goes away; true when that needs a redraw.
+    /// current one, so the marks go away; true when that needs a redraw.
     fn settle_motion(&mut self) -> bool {
         let (Some((prev, _)), Some((cur, _, _)), Some(at)) = (&self.previous, &self.desktop, self.moved) else { return false };
         if at.elapsed() < std::time::Duration::from_millis(100) {
@@ -728,33 +788,47 @@ impl GpuLens {
     /// Draws one frame of the screen around `center`. Waits for the screen to
     /// change first (at most `WAIT_MS`), which paces the overlay loop to the refresh
     /// rate without spinning; with nothing new under the lens and nothing changed in
-    /// the lenses it draws nothing. Returns the auto-levels samples the GPU has ready, if any.
-    pub fn frame(&mut self, center: (i32, i32), p: &Pipeline, sizes: Sizes, with_cross: bool) -> Result<Option<Vec<u8>>> {
+    /// the lenses it draws nothing. `auto_pause`: the motion lens shows no marks while more
+    /// than this share of it changed at once. Returns the auto-levels samples the GPU has
+    /// ready, if any.
+    pub fn frame(&mut self, center: (i32, i32), p: &Pipeline, sizes: Sizes, with_cross: bool, auto_pause: Option<f32>) -> Result<Option<Vec<u8>>> {
         let src_center = (center.0 - self.origin.0, center.1 - self.origin.1);
         // What the shader reads: the capture area plus the sharpening reach.
         let (hw, hh) = (sizes.cap.0 / 2 + 3, sizes.cap.1 / 2 + 3);
         let region = RECT { left: src_center.0 - hw, top: src_center.1 - hh, right: src_center.0 + hw + 1, bottom: src_center.1 + hh + 1 };
         let fresh = self.update_desktop(WAIT_MS, region)?;
         // After the update, so a new previous image starts from the current one.
-        self.track_motion(p.filter.is_some() && p.grade.motion)?;
+        self.track_motion(p.motion.is_some())?;
         let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
         let mut c = self.renderer.constants(p, sizes, src_center, src_size, with_cross);
         c.hdr_white = self.hdr_white;
-        if self.previous.is_none() {
-            c.extra[1] = 0.0; // nothing to compare with yet
+        let previous = self.previous.as_ref().map(|p| p.1.clone());
+        match &previous {
+            None => c.tint = [0.0; 4], // nothing to compare with yet
+            Some(_) => c.motion[1] = auto_pause.unwrap_or(1.0),
         }
         // Sampled even when nothing is drawn, so auto contrast settles on a still screen too.
         let samples = if p.filter.is_some() && p.grade.auto_levels { self.renderer.luma_samples(&c, &screen) } else { None };
         let same = self.drawn == Some((c, center, sizes, self.renderer.cross_rev));
         if !fresh && same && self.window.shown {
+            self.moving = false; // nothing changed, so nothing moves
             return Ok(samples);
         }
+        self.moving = match (&previous, auto_pause) {
+            (Some(prev), Some(limit)) => self.renderer.changed_share(&c, &screen, prev).is_some_and(|share| share > limit),
+            _ => false,
+        };
         let target = self.window.place(&self.renderer.dev, sizes.middle(center), size)?;
-        self.renderer.draw(&c, &screen, self.previous.as_ref().map(|p| &p.1), &target, size);
+        self.renderer.draw(&c, &screen, previous.as_ref(), &target, size);
         unsafe { self.window.swap.Present(0, DXGI_PRESENT(0)).ok()? };
         self.drawn = Some((c, center, sizes, self.renderer.cross_rev));
         Ok(samples)
+    }
+
+    /// Most of the motion lens changed at once a few frames ago: the view moves (see `frame`).
+    pub fn moving(&self) -> bool {
+        self.moving
     }
 
     /// Shows the window; true the first time, so the caller can put the crosshair back on top.
@@ -783,8 +857,9 @@ mod tests {
 
     /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
     /// With `hdr_white` above 0 the capture is handed over as linear scRGB floats,
-    /// like Desktop Duplication delivers an HDR desktop. `prev` is the frame captured before `cap`.
-    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>, hdr_white: f32, prev: Option<&[u8]>) -> Vec<u8> {
+    /// like Desktop Duplication delivers an HDR desktop. `prev` is the frame captured before
+    /// `cap` and the motion lens's `auto_pause` (1: off), as `GpuLens::frame` takes it.
+    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>, hdr_white: f32, prev: Option<(&[u8], f32)>) -> Vec<u8> {
         let mut r = Renderer::new(None).expect("WARP device");
         if let Some(c) = cross {
             r.set_crosshair(c).unwrap();
@@ -802,12 +877,19 @@ mod tests {
             texture(&r.dev, &desc_2d((cw, ch), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE), Some((cap, cw * 4))).unwrap()
         };
         let src_view = shader_view(&r.dev, &upload(cap)).unwrap();
-        let prev_view = prev.map(|p| shader_view(&r.dev, &upload(p)).unwrap());
+        let prev_view = prev.map(|(p, _)| shader_view(&r.dev, &upload(p)).unwrap());
         let (w, h) = (sizes.out.0 as u32, sizes.out.1 as u32);
         let out_desc = desc_2d((w, h), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
         let out = texture(&r.dev, &out_desc, None).unwrap();
         let mut c = r.constants(p, sizes, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
         c.hdr_white = hdr_white;
+        match (prev, &prev_view) {
+            (Some((_, limit)), Some(v)) => {
+                c.motion[1] = limit;
+                r.changed_share(&c, &src_view, v);
+            }
+            _ => c.tint = [0.0; 4],
+        }
         r.draw(&c, &src_view, prev_view.as_ref(), &target_view(&r.dev, &out).unwrap(), (w, h));
         let read = texture(&r.dev, &staging(out_desc), None).unwrap();
         unsafe {
@@ -825,7 +907,7 @@ mod tests {
     fn sharpening_leaves_a_flat_area_alone_and_lifts_an_edge() {
         let filter = Lens { radius: 30, border: 0, ..Lens::default() };
         let grade = ColorGrade { sharpness: 1.2, ..ColorGrade::NEUTRAL };
-        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0), opacity: 1.0 };
+        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), motion: None, grade, levels: (0.0, 1.0), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
         // Left half dark gray, right half light gray.
@@ -841,7 +923,7 @@ mod tests {
     fn edges_leave_a_flat_area_alone_and_outline_an_edge() {
         let filter = Lens { radius: 30, border: 0, ..Lens::default() };
         let grade = ColorGrade { edges: 1.0, ..ColorGrade::NEUTRAL };
-        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0), opacity: 1.0 };
+        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), motion: None, grade, levels: (0.0, 1.0), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
         let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw <= cw / 2 { [60u8, 60, 60, 255] } else { [180, 180, 180, 255] }).collect();
@@ -857,7 +939,7 @@ mod tests {
         // Black below the diagonal, white above it.
         let blended = |smoothing| {
             let zoom = Lens { radius: 60, border: 0, factor: 4.0, smoothing, ..Lens::default() };
-            let p = Pipeline { zoom: Some(&zoom), invert: None, filter: None, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 };
+            let p = Pipeline { zoom: Some(&zoom), invert: None, filter: None, motion: None, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 };
             let sizes = p.sizes((1280, 720));
             let (cw, ch) = sizes.cap;
             let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw > i / cw { [255u8; 4] } else { [0, 0, 0, 255] }).collect();
@@ -870,25 +952,47 @@ mod tests {
     }
 
     #[test]
-    fn motion_highlight_marks_only_changed_pixels() {
-        let filter = Lens { radius: 30, border: 0, ..Lens::default() };
-        let grade = ColorGrade { motion: true, ..ColorGrade::NEUTRAL };
-        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0), opacity: 1.0 };
-        let sizes = p.sizes((1280, 720));
-        let (cw, ch) = sizes.cap;
+    fn motion_lens_marks_only_changed_pixels_alone_and_with_the_other_lenses() {
+        let motion = Lens { radius: 30, border: 0, ..Lens::default() }; // magenta, sensitivity 90 %
+        let other = Lens { radius: 30, border: 0, ..Lens::default() };
+        let zoom = Lens { radius: 60, border: 0, factor: 3.0, ..Lens::default() };
+        let alone = Pipeline { zoom: None, invert: None, filter: None, motion: Some(&motion), grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 };
+        let (cw, ch) = alone.sizes((1280, 720)).cap;
         let gray = [100u8, 100, 100, 255].repeat((cw * ch) as usize);
-        let mut changed = gray.clone();
-        let mid = (((ch / 2) * cw + cw / 2) * 4) as usize;
-        changed[mid..mid + 3].copy_from_slice(&[250, 250, 250]);
-        let at = |px: &[u8], x: i32| {
-            let i = (((sizes.out.1 / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize;
-            [px[i], px[i + 1], px[i + 2]]
+        let changed = |v: u8| {
+            let mut c = gray.clone();
+            let mid = (((ch / 2) * cw + cw / 2) * 4) as usize;
+            c[mid..mid + 3].copy_from_slice(&[v; 3]);
+            c
         };
-        let still = gpu_lenses(&gray, sizes.cap, &p, sizes, None, 0.0, Some(&gray));
-        assert_eq!(at(&still, 0), [100, 100, 100], "unchanged frame: no highlight");
-        let moved = gpu_lenses(&changed, sizes.cap, &p, sizes, None, 0.0, Some(&gray));
-        assert_eq!(at(&moved, 0), [255, 0, 255], "changed pixel: highlighted");
-        assert_eq!(at(&moved, 5), [100, 100, 100], "unchanged neighbour stays");
+        // The output pixel `x` right of the screen center, as RGBA.
+        let run = |p: &Pipeline, cap: &[u8], limit: f32, x: i32| {
+            let s = p.sizes((1280, 720));
+            assert_eq!(s.cap, (cw, ch), "every case reads the same capture");
+            let px = gpu_lenses(cap, s.cap, p, s, None, 0.0, Some((&gray, limit)));
+            let i = ((s.center.1 * s.out.0 + s.center.0 + x) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        let magenta = [255, 0, 255, 255];
+        assert_eq!(run(&alone, &gray, 1.0, 0), [0; 4], "unchanged: nothing over the live screen");
+        assert_eq!(run(&alone, &changed(250), 1.0, 0), magenta, "changed pixel: marked, with the filter off");
+        assert_eq!(run(&alone, &changed(250), 1.0, 5), [0; 4], "unchanged neighbour stays clear");
+        assert!(run(&alone, &changed(120), 1.0, 0)[3] > 0, "a small change counts at 90 %");
+        let dull = Lens { sensitivity: 50, ..motion };
+        assert_eq!(run(&Pipeline { motion: Some(&dull), ..alone }, &changed(120), 1.0, 0), [0; 4], "but not at 50 %");
+        // Filtered and inverted first, so the marks keep their color.
+        let both = Pipeline { invert: Some(&other), filter: Some(&other), ..alone };
+        assert_eq!(run(&both, &changed(250), 1.0, 0), magenta);
+        assert_eq!(run(&both, &changed(250), 1.0, 5), [155, 155, 155, 255], "the neighbour is inverted");
+        // Magnified with the screen in the zoom: the 3x block of the center pixel.
+        let zoomed = Pipeline { zoom: Some(&zoom), ..alone };
+        assert_eq!((run(&zoomed, &changed(250), 1.0, -1), run(&zoomed, &changed(250), 1.0, 1)), (magenta, magenta));
+        assert_eq!(run(&zoomed, &changed(250), 1.0, 3), [100, 100, 100, 255]);
+        // Automatic pause: with the whole lens changed, the view moves and nothing is marked.
+        let all = [250u8, 250, 250, 255].repeat((cw * ch) as usize);
+        assert_eq!(run(&alone, &all, 1.0, 0), magenta, "no pause: marked");
+        assert_eq!(run(&alone, &all, 0.3, 0), [0; 4], "more than 30 % changed: paused");
+        assert_eq!(run(&alone, &changed(250), 0.3, 0), magenta, "one pixel is no camera movement");
     }
 
     /// Runs the real path on this machine's desktop without ever showing the window.
@@ -909,9 +1013,9 @@ mod tests {
             cfg.zoom.radius = if i < 20 { 150 } else { 600 };
             // Every other ten frames in a corner: the window moves and resizes off the center.
             cfg.zoom.position = if i % 20 < 10 { LensPosition::Center } else { LensPosition::BottomRight };
-            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, motion: true, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };
+            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), motion: Some(&cfg.motion), grade: ColorGrade { sharpness: 1.0, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };
             let t = std::time::Instant::now();
-            if lens.frame(center, &p, p.sizes((640, 360)), true).expect("frame").is_some() {
+            if lens.frame(center, &p, p.sizes((640, 360)), true, Some(0.3)).expect("frame").is_some() {
                 samples += 1;
             }
             if i % 10 == 0 {
@@ -928,8 +1032,10 @@ mod tests {
         cfg.invert = Lens { shape: LensShape::Rect, half_width: 40, half_height: 25, border: 2, border_color: [255, 0, 0, 255], ..cfg.invert };
         cfg.filter = Lens { radius: 90, border: 1, ..cfg.filter };
         cfg.filter.shape = LensShape::Circle;
+        // Without a previous frame the motion lens shows only its border, as on the CPU.
+        cfg.motion = Lens { shape: LensShape::Rect, half_width: 50, half_height: 30, border: 1, border_color: [0, 255, 0, 255], ..cfg.motion };
         let grade = ColorGrade { auto_levels: true, contrast: 1.3, brightness: 0.05, gamma: 1.35, saturation: 1.4, ..ColorGrade::NEUTRAL };
-        let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), grade, levels: (0.1, 0.8), opacity: 1.0 };
+        let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), motion: Some(&cfg.motion), grade, levels: (0.1, 0.8), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
         // Deterministic noise, so every lookup lands on a distinct color.
@@ -943,7 +1049,7 @@ mod tests {
             let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(worst <= 2, "largest channel difference {worst} (HDR white {hdr_white})");
         }
-        // The zoom in a corner, inversion and filter still on the center (and magnified in the zoom).
+        // The zoom in a corner, the other lenses still on the center (and magnified in the zoom).
         let corner = Lens { position: LensPosition::BottomLeft, ..cfg.zoom };
         let moved = Pipeline { zoom: Some(&corner), ..p };
         let moved_sizes = moved.sizes((400, 300));

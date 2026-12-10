@@ -69,7 +69,7 @@ fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut b
 /// Applies hotkeys to the state. Returns true if the settings window should open.
 fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     let h = st.cfg.hotkeys;
-    let (zoom, invert, filter) = (st.cfg.zoom, st.cfg.invert, st.cfg.filter);
+    let (zoom, invert, filter, motion) = (st.cfg.zoom, st.cfg.invert, st.cfg.filter, st.cfg.motion);
     let all = st.cfg.hotkeys();
     // Sample even while suppressed so edges stay correct afterwards.
     keys.sample(&all);
@@ -90,13 +90,14 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
     lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
     lens_key(keys, &filter, &all, m, &mut st.filter_on, act);
+    lens_key(keys, &motion, &all, m, &mut st.motion_on, act);
     if fired(&h.zoom_step) {
         let mut look = st.cfg.lenses();
         look.zoom.factor = config::next_zoom_step(look.zoom.factor);
         st.cfg.set_lenses(look);
         st.mark_changed();
     }
-    let notches = input::wheel::take_notches();
+    let notches = input::mouse::take_notches();
     if notches != 0 {
         let mut look = st.cfg.lenses();
         let z = &mut look.zoom;
@@ -184,7 +185,9 @@ pub fn run(shared: Arc<Shared>) {
     let mut preview_drawn: Option<(u64, (i32, i32))> = None;
     // Lens opacity, and the lenses last on, which keep showing while they fade out.
     let mut fade = 0.0;
-    let mut held: [Option<Lens>; 3] = [None; 3];
+    let mut held: [Option<Lens>; 4] = [None; 4];
+    // When a motion pause trigger was last on (see config::MotionPause::hides).
+    let mut motion_paused: Option<Instant> = None;
     // The magnification shown, gliding toward the configured one; None while no zoom lens shows.
     let mut zoom_shown: Option<f32> = None;
     let mut last_tick = Instant::now();
@@ -208,7 +211,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, zoom_on, invert_on, filter_on, lens_preview, open_settings, switched) = {
+        let (visible, zoom_on, invert_on, filter_on, motion_on, lens_preview, open_settings, switched) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -219,7 +222,7 @@ pub fn run(shared: Arc<Shared>) {
                 changed = Some(st.cfg.clone());
             }
             let switched = std::mem::take(&mut st.profile_switched);
-            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.lens_preview && settings_shown, open, switched)
+            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.motion_on, st.lens_preview && settings_shown, open, switched)
         };
         let mut monitor_moved = false;
         if let Some(new) = changed {
@@ -279,9 +282,15 @@ pub fn run(shared: Arc<Shared>) {
         let zoom = (zoom_on && lenses_allowed).then_some(&look.zoom);
         let invert = (invert_on && lenses_allowed).then_some(&look.invert);
         let filter = (filter_on && lenses_allowed).then_some(&look.filter);
+        let motion = (motion_on && lenses_allowed).then_some(&look.motion);
         // Not in the settings window: its sliders need the wheel.
-        input::wheel::set_active(zoom.is_some() && cfg.zoom_wheel && !settings_focused);
-        let on = Pipeline { zoom, invert, filter, grade: look.grade, levels, opacity: 1.0 };
+        input::mouse::set_wheel_zoom(zoom.is_some() && cfg.zoom_wheel && !settings_focused);
+        let pause = cfg.motion_pause;
+        input::mouse::watch_moves(motion.is_some() && pause.mouse);
+        let pause_key = pause.keys.iter().any(|k| keys.is_down(k.key));
+        let auto_moving = gpu.as_ref().is_some_and(GpuLens::moving);
+        let paused = pause.hides(input::moving(), pause_key, input::mouse::moved(), auto_moving, &mut motion_paused, Instant::now());
+        let on = Pipeline { zoom, invert, filter, motion, grade: look.grade, levels, opacity: 1.0 };
         let dt = last_tick.elapsed().as_secs_f32();
         last_tick = Instant::now();
         // The lines spread while moving or firing; redrawn only when a whole pixel changes,
@@ -309,9 +318,13 @@ pub fn run(shared: Arc<Shared>) {
         }
         fade = fade_toward(fade, !on.is_empty(), dt, cfg.lens_fade_ms);
         if !on.is_empty() {
-            held = [zoom.copied(), invert.copied(), filter.copied()];
+            held = [zoom.copied(), invert.copied(), filter.copied(), motion.copied()];
         } else if fade == 0.0 {
-            held = [None; 3];
+            held = [None; 4];
+        }
+        // Display only, like the zoom factor below: no marks while the view moves.
+        if paused && let Some(m) = &mut held[3] {
+            m.tint[3] = 0;
         }
         // Display only: the copy in `held` changes, the config keeps the target.
         // Sizes and the shader both read this factor, so the capture always covers it.
@@ -320,7 +333,7 @@ pub fn run(shared: Arc<Shared>) {
         if let (Some(z), Some(f)) = (&mut held[0], zoom_shown) {
             z.factor = f;
         }
-        let pipeline = Pipeline { zoom: held[0].as_ref(), invert: held[1].as_ref(), filter: held[2].as_ref(), opacity: fade, ..on };
+        let pipeline = Pipeline { zoom: held[0].as_ref(), invert: held[1].as_ref(), filter: held[2].as_ref(), motion: held[3].as_ref(), opacity: fade, ..on };
         // While zooming, the lens draws the crosshair magnified. Over the screen center it
         // stands in for this window; a zoom shown in a corner leaves the aim area in view.
         let cross_in_lens = visible && allowed && zoom.is_some();
@@ -399,7 +412,7 @@ pub fn run(shared: Arc<Shared>) {
             }
         }
         // Set up ahead of the first key press: it takes a few hundred milliseconds.
-        let lens_bound = [&cfg.zoom, &cfg.invert, &cfg.filter].iter().any(|l| l.key.key != 0);
+        let lens_bound = [&cfg.zoom, &cfg.invert, &cfg.filter, &cfg.motion].iter().any(|l| l.key.key != 0);
         if gpu.is_none() && lens_bound && gpu_tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             gpu_tried = Some(Instant::now());
             gpu = GpuLens::new(center).inspect_err(|e| eprintln!("GPU lens unavailable, using the CPU: {e}")).ok();
@@ -412,7 +425,12 @@ pub fn run(shared: Arc<Shared>) {
             if lens_preview {
                 if preview_drawn != Some((seen_rev, center)) {
                     let zoom_at = render::zoom_at(&look.zoom, max_half);
-                    let outlines = [(&look.zoom, zoom_at, render::ZOOM_PREVIEW), (&look.invert, (0, 0), render::INVERT_PREVIEW), (&look.filter, (0, 0), render::FILTER_PREVIEW)];
+                    let outlines = [
+                        (&look.zoom, zoom_at, render::ZOOM_PREVIEW),
+                        (&look.invert, (0, 0), render::INVERT_PREVIEW),
+                        (&look.filter, (0, 0), render::FILTER_PREVIEW),
+                        (&look.motion, (0, 0), render::MOTION_PREVIEW),
+                    ];
                     let (pm, middle) = render::lens_outlines(&outlines, max_half);
                     lens_win.present(&pm, (center.0 + middle.0, center.1 + middle.1));
                     cross_win.raise();
@@ -441,7 +459,7 @@ pub fn run(shared: Arc<Shared>) {
                     g.set_crosshair(&cross)?;
                     gpu_cross = Some(seen_rev);
                 }
-                g.frame(center, &pipeline, sizes, cross_in_lens)
+                g.frame(center, &pipeline, sizes, cross_in_lens, pause.auto.then_some(pause.share as f32 / 100.0))
             })();
             match drawn {
                 Ok(samples) => {
