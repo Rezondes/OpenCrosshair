@@ -1,0 +1,171 @@
+//! Window chrome: own title bar, resize edges, tab bar and toast.
+
+use super::*;
+
+pub(super) const TOAST_DURATION: Duration = Duration::from_secs(4);
+pub(super) const TITLE_BAR_HEIGHT: f32 = 40.0;
+pub(super) const RESIZE_EDGE: f32 = 5.0;
+pub(super) const LOGO_SIZE: f32 = 20.0;
+
+impl App {
+    /// Own window bar: drag to move, double-click to maximize, window buttons at the right.
+    pub(super) fn title_bar(&mut self, ui: &mut Ui, cfg: &Config) {
+        let ctx = ui.ctx().clone();
+        let bar = ui.interact(ui.max_rect(), Id::unique("titlebar_drag"), Sense::click_and_drag());
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if bar.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if bar.double_clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
+        // Rendered at the exact pixel size it is shown at: scaling a small mark blurs it.
+        let side = (LOGO_SIZE * ctx.pixels_per_point()).round() as u32;
+        if self.icon.as_ref().is_none_or(|(s, _)| *s != side) {
+            let img = egui::ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &crate::icon::mark_rgba(side));
+            self.icon = Some((side, ctx.load_texture("app_icon", img, TextureOptions::NEAREST)));
+        }
+        let icon_tex = self.icon.as_ref().unwrap().1.id();
+        ui.horizontal_centered(|ui| {
+            ui.add(egui::Image::new((icon_tex, vec2(LOGO_SIZE, LOGO_SIZE))));
+            ui.label(RichText::new("OpenCrosshair").family(theme::display_family()).size(theme::SIZE_APP_NAME));
+            ui.add_space(theme::SP_2);
+            // Active profile chip: which crosshair is on screen right now.
+            egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::R_PILL).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, theme::ACCENT);
+                    ui.label(RichText::new(&cfg.crosshair().name).small());
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if window_button(ui, icon::CLOSE, true).on_hover_text(t("Close to tray", "In den Tray schließen")).clicked() {
+                    self.close_to_tray();
+                }
+                let (ic, tip) = if maximized { (icon::RESTORE, t("Restore", "Wiederherstellen")) } else { (icon::MAXIMIZE, t("Maximize", "Maximieren")) };
+                if window_button(ui, ic, false).on_hover_text(tip).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                }
+                if window_button(ui, icon::MINIMIZE, false).on_hover_text(t("Minimize", "Minimieren")).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                ui.add_space(theme::SP_2);
+                if theme::quiet_button(ui, icon::POWER, theme::TEXT_MUTED, t("Quit", "Beenden"))
+                    .on_hover_text(t("Ends OpenCrosshair, overlay included.", "Beendet OpenCrosshair samt Overlay."))
+                    .clicked()
+                {
+                    tray::quit(&self.shared);
+                }
+            });
+        });
+    }
+
+    /// Without a native frame the window resizes from a thin band at its edges.
+    pub(super) fn resize_edges(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let r = ctx.content_rect();
+        let (w, e, n, s) = (pos.x - r.left() < RESIZE_EDGE, r.right() - pos.x < RESIZE_EDGE, pos.y - r.top() < RESIZE_EDGE, r.bottom() - pos.y < RESIZE_EDGE);
+        let (dir, cursor) = match (n, s, w, e) {
+            (true, _, true, _) => (ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest),
+            (true, _, _, true) => (ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast),
+            (_, true, true, _) => (ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest),
+            (_, true, _, true) => (ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast),
+            (true, ..) => (ResizeDirection::North, CursorIcon::ResizeNorth),
+            (_, true, ..) => (ResizeDirection::South, CursorIcon::ResizeSouth),
+            (_, _, true, _) => (ResizeDirection::West, CursorIcon::ResizeWest),
+            (_, _, _, true) => (ResizeDirection::East, CursorIcon::ResizeEast),
+            _ => return,
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+        }
+    }
+
+    /// Icon + label per page, with an accent pill that slides to the active tab.
+    pub(super) fn tab_bar(&mut self, ui: &mut Ui) {
+        let tabs = [
+            (Tab::Crosshair, icon::CROSSHAIR, t("Crosshair", "Crosshair")),
+            (Tab::Lenses, icon::ZOOM, t("Zoom & Invert", "Zoom & Invertierung")),
+            (Tab::Hotkeys, icon::KEYBOARD, t("Hotkeys", "Hotkeys")),
+            (Tab::Share, icon::SHARE, t("Share", "Teilen")),
+            (Tab::General, icon::SETTINGS, t("General", "Allgemein")),
+        ];
+        let mut active_rect = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SP_2;
+            for (tab, ic, name) in tabs {
+                let on = self.tab == tab;
+                // Reserve the plate's slot first, so it paints behind the label.
+                let plate = ui.painter().add(egui::Shape::Noop);
+                let resp = ui
+                    .scope(|ui| {
+                        // Inactive tabs muted, hovered and active ones full text colour.
+                        let w = &mut ui.visuals_mut().widgets;
+                        w.inactive.fg_stroke.color = if on { theme::TEXT } else { theme::TEXT_MUTED };
+                        let label = (theme::icon_text(ic, 15.0), RichText::new(name).family(theme::display_family()).size(16.0));
+                        ui.add(egui::Button::new(label).frame(false).min_size(vec2(0.0, 32.0)))
+                    })
+                    .inner;
+                let (fill, _) = theme::interaction_fill(ui, &resp, theme::BG, theme::RAISED, !on);
+                ui.painter().set(plate, egui::Shape::rect_filled(resp.rect, theme::R_CONTROL, fill));
+                if resp.clicked() {
+                    self.tab = tab;
+                }
+                if self.tab == tab {
+                    active_rect = Some(resp.rect);
+                }
+            }
+        });
+        if let Some(r) = active_rect {
+            let ctx = ui.ctx();
+            let x = ctx.animate_value_with_time(Id::unique("tab_indicator_x"), r.left(), theme::ANIM_MED);
+            let w = ctx.animate_value_with_time(Id::unique("tab_indicator_w"), r.width(), theme::ANIM_MED);
+            let pill = Rect::from_min_size(egui::pos2(x, r.bottom() + 3.0), vec2(w, 3.0));
+            ui.painter().rect_filled(pill, theme::R_PILL, theme::ACCENT);
+        }
+    }
+
+    /// Bottom-right message that fades in, stays TOAST_DURATION and fades out.
+    pub(super) fn toast(&mut self, ctx: &egui::Context) {
+        let Some((msg, ok, raised)) = &self.toast else { return };
+        let visible = raised.elapsed() < TOAST_DURATION;
+        let alpha = ctx.animate_bool_with_time_and_easing(Id::unique("toast"), visible, theme::ANIM_MED, egui::emath::easing::cubic_out);
+        if !visible && alpha == 0.0 {
+            self.toast = None;
+            return;
+        }
+        let (ic, fg, tint) = if *ok { (icon::CHECK, theme::ACCENT, theme::SUCCESS_TINT) } else { (icon::ERROR, theme::DANGER, theme::DANGER_TINT) };
+        let msg = msg.clone();
+        egui::Area::new(Id::unique("toast_area"))
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-theme::SP_4, -theme::SP_4 + (1.0 - alpha) * 12.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(alpha);
+                egui::Frame::new().fill(tint).corner_radius(theme::R_CARD).shadow(theme::SHADOW_POPUP).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon_text(ic, 15.0).color(fg));
+                        ui.label(RichText::new(msg).color(fg));
+                    });
+                });
+            });
+        ctx.request_repaint();
+    }
+}
+
+/// Title bar button: icon only, 46 x 40, hover fades to RAISED (close: DANGER_FILL).
+fn window_button(ui: &mut Ui, ic: char, close: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(46.0, TITLE_BAR_HEIGHT), Sense::click());
+    let target = if close { theme::DANGER_FILL } else { theme::RAISED };
+    let (fill, hover) = theme::interaction_fill(ui, &resp, theme::BG, target, true);
+    if fill != theme::BG {
+        ui.painter().rect_filled(rect, 0, fill);
+    }
+    let fg = if close { theme::mix(theme::TEXT_MUTED, Color32::WHITE, hover) } else { theme::mix(theme::TEXT_MUTED, theme::TEXT, hover) };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, ic, egui::FontId::new(10.0, theme::icon_family()), fg);
+    resp
+}

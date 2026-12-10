@@ -79,7 +79,10 @@ Share codes contain the crosshair including its image, but never the game bindin
 | `src/input.rs` | Key polling, combo capture, key names |
 | `src/i18n.rs` | English / German switch |
 | `src/icon.rs` | App icon, drawn in code (also used by `build.rs`) |
-| `src/gui.rs` | Settings window (egui): own title bar, tabs, cards, toast |
+| `src/gui.rs` | Settings window (egui): app state, frame loop, shared widgets |
+| `src/gui/chrome.rs` | Own title bar, resize edges, tab bar, toast |
+| `src/gui/crosshair.rs` | Profile sidebar, crosshair editor, preview, delete confirmation |
+| `src/gui/pages.rs` | Zoom & invert, hotkeys, share and general pages |
 | `src/theme.rs` | Design tokens, fonts, egui style, icon buttons and cards |
 | `DESIGN.md` | Design system: colours, type, spacing, shape, states, motion |
 | `build.rs` | Embeds icon and version info into the exe |
