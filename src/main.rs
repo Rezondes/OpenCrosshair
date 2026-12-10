@@ -11,6 +11,7 @@ mod state;
 mod system;
 mod theme;
 mod tray;
+mod update;
 
 use std::sync::Arc;
 use system::wide;
@@ -52,6 +53,9 @@ fn main() -> eframe::Result {
     let shared = Arc::new(state::Shared::new(cfg));
     let overlay_shared = shared.clone();
     std::thread::spawn(move || overlay::run(overlay_shared));
+    if shared.lock().cfg.check_updates {
+        update::check(shared.clone());
+    }
 
     let icon_side = 64;
     let options = eframe::NativeOptions {

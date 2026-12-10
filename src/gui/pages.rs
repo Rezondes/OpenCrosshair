@@ -210,6 +210,20 @@ impl App {
             }
             ui.end_row();
 
+            row_label(ui, icon::OPEN, t("Updates", "Updates"));
+            ui.vertical(|ui| {
+                if ui.checkbox(&mut cfg.check_updates, t("Check GitHub for a new version at startup", "Beim Start auf GitHub nach einer neuen Version suchen")).changed() && cfg.check_updates {
+                    crate::update::check(self.shared.clone());
+                }
+                if let Some(r) = self.shared.update.get() {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::ACCENT, format!("{} {}", t("New version available:", "Neue Version verfügbar:"), r.version));
+                        ui.hyperlink_to(t("Open download page", "Download-Seite öffnen"), &r.url);
+                    });
+                }
+            });
+            ui.end_row();
+
             row_label(ui, icon::CROSSHAIR, t("Visibility", "Sichtbarkeit"));
             ui.vertical(|ui| {
                 ui.checkbox(&mut cfg.only_in_games, t("Only show while a game from a profile is in front", "Nur anzeigen, wenn ein Spiel aus einem Profil im Vordergrund ist"));

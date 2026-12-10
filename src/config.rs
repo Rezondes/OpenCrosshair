@@ -510,6 +510,8 @@ pub struct Config {
     pub lens_fade_ms: u32,
     /// The mouse wheel changes the magnification while the zoom lens is on.
     pub zoom_wheel: bool,
+    /// Ask GitHub for a newer release at startup. Off unless the user turns it on.
+    pub check_updates: bool,
     pub hotkeys: Hotkeys,
     /// Hide the crosshair from OBS, screenshots and other capture.
     pub hide_from_capture: bool,
@@ -531,6 +533,7 @@ impl Default for Config {
             grade: ColorGrade::default(),
             lens_fade_ms: 80,
             zoom_wheel: true,
+            check_updates: false,
             hotkeys: Hotkeys::default(),
             hide_from_capture: false,
             only_in_games: false,

@@ -65,6 +65,8 @@ pub struct Shared {
     pub state: Mutex<State>,
     pub settings_hwnd: AtomicIsize,
     pub egui: OnceLock<eframe::egui::Context>,
+    /// A newer release, once the update check found one.
+    pub update: OnceLock<crate::update::Release>,
     /// Held from taking a change to finishing its write, so saves run one at a
     /// time and in order: quitting waits for a running write, and an older
     /// snapshot can never land after a newer one.
@@ -74,7 +76,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(cfg: Config) -> Self {
         let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, binding: false, typing: false, lens_preview: false };
-        Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), saving: Mutex::new(()) }
+        Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 
     /// Writes the config if a change is at least `min_age` old. The state lock is
