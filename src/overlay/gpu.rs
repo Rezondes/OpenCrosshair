@@ -33,6 +33,7 @@ cbuffer P : register(b0) {
     float4 border[3]; // premultiplied border colors
     float4 vision[3]; // daltonization matrix rows
     float4 highlight; // on, hue, width
+    float4 extra;     // edge outline strength, unused, unused, unused
 };
 static const float3 LUMA = float3(0.299, 0.587, 0.114);
 // The CPU twin adds the same nudge, so a quotient a hair below .5 rounds alike.
@@ -85,6 +86,15 @@ float3 sharpen(float3 c, float2 s) {
         [unroll] for (int x = -1; x <= 1; x++)
             blur += load(s + float2(x, y) * 2);
     return saturate(c + (c - blur / 9) * sharpness);
+}
+// Sobel on the screen luma around s; edges are drawn toward white, a flat area stays as it is.
+float3 outline(float3 c, float2 s) {
+    float2 g = 0;
+    [unroll] for (int y = -1; y <= 1; y++)
+        [unroll] for (int x = -1; x <= 1; x++)
+            g += dot(load(s + float2(x, y)), LUMA) * float2(x * (2 - abs(y)), y * (2 - abs(x)));
+    // Auto contrast stretches the image, so the edges are measured on the same scale.
+    return lerp(c, 1, saturate(length(g) * 2 / (levelsHi - levelsLo)) * extra.x);
 }
 float4 over(float4 dst, float4 src) { return src + dst * (1 - src.a); }
 // Zoom smoothing. Positions are in screen pixels from the center, a whole number at a pixel center.
@@ -146,6 +156,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
         if (inFilter) {
             if (sharpness > 0) c = sharpen(c, s);
             c = grade(c);
+            if (extra.x > 0) c = outline(c, s);
         }
         if (inInvert) c = 1 - c;
         px = float4(c, 1);
@@ -200,6 +211,7 @@ struct Constants {
     border: [[f32; 4]; 3],
     vision: [[f32; 4]; 3],
     highlight: [f32; 4],
+    extra: [f32; 4],
 }
 
 impl Constants {
@@ -223,6 +235,7 @@ impl Constants {
             opacity: p.opacity,
             smoothing: p.zoom.map_or(0.0, |z| z.smoothing as u8 as f32),
             highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
+            extra: [g.edges, 0.0, 0.0, 0.0],
             ..Default::default()
         };
         let m = crate::render::vision_matrix(g.color_vision);
@@ -766,6 +779,21 @@ mod tests {
         assert_eq!(at(-10), 60, "flat area unchanged");
         assert!(at(1) > 180, "bright side of the edge gets brighter: {}", at(1));
         assert!(at(0) < 60, "dark side of the edge gets darker: {}", at(0));
+    }
+
+    #[test]
+    fn edges_leave_a_flat_area_alone_and_outline_an_edge() {
+        let filter = Lens { radius: 30, border: 0, ..Lens::default() };
+        let grade = ColorGrade { edges: 1.0, ..ColorGrade::NEUTRAL };
+        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0), opacity: 1.0 };
+        let sizes = p.sizes((1280, 720));
+        let (cw, ch) = sizes.cap;
+        let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw <= cw / 2 { [60u8, 60, 60, 255] } else { [180, 180, 180, 255] }).collect();
+        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0);
+        let at = |x: i32| gpu[(((ch / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize];
+        assert_eq!((at(-10), at(10)), (60, 180), "flat areas unchanged");
+        assert!(at(0) > 60, "dark side of the edge gets outlined: {}", at(0));
+        assert!(at(1) > 180, "bright side of the edge gets outlined: {}", at(1));
     }
 
     #[test]

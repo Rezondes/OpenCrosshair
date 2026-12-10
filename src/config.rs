@@ -41,6 +41,7 @@ pub const BRIGHTNESS: RangeInclusive<f32> = -0.5..=0.5;
 pub const GAMMA: RangeInclusive<f32> = 0.3..=3.0;
 pub const SATURATION: RangeInclusive<f32> = 0.0..=3.0;
 pub const SHARPNESS: RangeInclusive<f32> = 0.0..=3.0;
+pub const EDGES: RangeInclusive<f32> = 0.0..=1.0;
 pub const HIGHLIGHT_WIDTH: RangeInclusive<f32> = 10.0..=120.0;
 pub const LENS_FADE_MS: RangeInclusive<u32> = 0..=300;
 
@@ -394,6 +395,8 @@ pub struct ColorGrade {
     pub saturation: f32,
     /// Unsharp mask strength; GPU path only.
     pub sharpness: f32,
+    /// Strength of the white outlines drawn along edges (Sobel on luma), 0 off; GPU path only.
+    pub edges: f32,
     pub color_vision: ColorVision,
     /// Keeps colors near `highlight_hue` vivid and grays out the rest.
     pub highlight: bool,
@@ -411,6 +414,7 @@ impl ColorGrade {
         gamma: 1.0,
         saturation: 1.0,
         sharpness: 0.0,
+        edges: 0.0,
         color_vision: ColorVision::Normal,
         highlight: false,
         highlight_hue: 0.0,
@@ -418,7 +422,7 @@ impl ColorGrade {
     };
 
     /// The tested looks, as (English name, German name, grade).
-    pub fn presets() -> [(&'static str, &'static str, Self); 10] {
+    pub fn presets() -> [(&'static str, &'static str, Self); 11] {
         let vision = |color_vision| Self { color_vision, ..Self::NEUTRAL };
         let auto = Self { auto_levels: true, ..Self::NEUTRAL };
         let fog = Self { gamma: 0.85, saturation: 1.5, ..auto };
@@ -434,6 +438,7 @@ impl ColorGrade {
             ("Red-green aid (deutan)", "Rot-Grün-Hilfe (Deutan)", vision(ColorVision::Deutan)),
             ("Blue-yellow aid (tritan)", "Blau-Gelb-Hilfe (Tritan)", vision(ColorVision::Tritan)),
             ("Highlight red", "Rot hervorheben", Self { highlight: true, ..Self::NEUTRAL }),
+            ("Outlines", "Konturen", Self { edges: 0.6, ..auto }),
         ]
     }
 
@@ -444,6 +449,7 @@ impl ColorGrade {
         self.gamma = fix(self.gamma, &GAMMA, 1.0);
         self.saturation = fix(self.saturation, &SATURATION, 1.0);
         self.sharpness = fix(self.sharpness, &SHARPNESS, 0.0);
+        self.edges = fix(self.edges, &EDGES, 0.0);
         self.highlight_hue = if self.highlight_hue.is_finite() { self.highlight_hue.rem_euclid(360.0) } else { 0.0 };
         self.highlight_width = fix(self.highlight_width, &HIGHLIGHT_WIDTH, 40.0);
     }

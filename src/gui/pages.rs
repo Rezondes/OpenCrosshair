@@ -394,11 +394,12 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
                     fine(t("Mid tones (gamma)", "Mitten (Gamma)"), &mut g.gamma, config::GAMMA);
                     fine(t("Saturation", "Sättigung"), &mut g.saturation, config::SATURATION);
                     fine(t("Sharpness", "Schärfe"), &mut g.sharpness, config::SHARPNESS);
+                    fine(t("Outlines", "Konturen"), &mut g.edges, config::EDGES);
                 });
             });
             hint(ui, t(
-                "Sharpness needs the GPU path; on the CPU fallback (Remote Desktop) it has no effect. Some games and leagues forbid such filters.",
-                "Schärfe braucht den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirkt sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
+                "Sharpness and outlines need the GPU path; on the CPU fallback (Remote Desktop) they have no effect. Some games and leagues forbid such filters.",
+                "Schärfe und Konturen brauchen den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirken sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
             ));
         });
     });
