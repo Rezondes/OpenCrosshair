@@ -153,12 +153,50 @@ pub struct Pipeline<'a> {
     pub opacity: f32,
 }
 
-/// Output and capture rectangles around the screen center, as (width, height).
-/// Both sides are odd, so the screen center is a middle pixel.
+/// Capture and output rectangles, as (width, height). The capture has odd sides with
+/// the screen center its middle pixel; the output holds every lens.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sizes {
     pub cap: (i32, i32),
     pub out: (i32, i32),
+    /// The output pixel over the screen center; outside the output when only a moved zoom shows.
+    pub center: (i32, i32),
+    /// Middle of the zoom lens on the screen, from the screen center.
+    pub zoom_at: (i32, i32),
+}
+
+impl Sizes {
+    /// The screen pixel under the output's middle pixel, for a screen center at `center`.
+    pub fn middle(&self, center: (i32, i32)) -> (i32, i32) {
+        (center.0 - self.center.0 + self.out.0 / 2, center.1 - self.center.1 + self.out.1 / 2)
+    }
+}
+
+/// Half extents of `l` with its border and two pixels for the anti-aliased edge.
+fn padded(l: &Lens) -> (i32, i32) {
+    let (w, h) = l.half();
+    let pad = l.border as i32 + 2;
+    (w as i32 + pad, h as i32 + pad)
+}
+
+/// Middle of the zoom lens `z` from the screen center: in its corner, `margin` inside a
+/// monitor reaching `max_half` each way, or nearer the center where it does not fit.
+pub fn zoom_at(z: &Lens, max_half: (i32, i32)) -> (i32, i32) {
+    let (dx, dy) = z.position.direction();
+    let (w, h) = padded(z);
+    let room = |half: i32, w: i32| (half - z.margin as i32 - w).max(0);
+    (dx * room(max_half.0, w), dy * room(max_half.1, h))
+}
+
+/// Size of the smallest rectangle holding every box (middle and half extents, from the
+/// screen center), cut at `max_half` each way, and its pixel over the screen center.
+fn canvas(boxes: impl Iterator<Item = ((i32, i32), (i32, i32))>, max_half: (i32, i32)) -> ((i32, i32), (i32, i32)) {
+    let (lo, hi) = boxes
+        .map(|((x, y), (w, h))| ((x - w, y - h), (x + w, y + h)))
+        .reduce(|(lo, hi), (a, b)| ((lo.0.min(a.0), lo.1.min(a.1)), max2(hi, b)))
+        .unwrap_or_default();
+    let (lo, hi) = ((lo.0.max(-max_half.0), lo.1.max(-max_half.1)), (hi.0.min(max_half.0), hi.1.min(max_half.1)));
+    ((hi.0 - lo.0 + 1, hi.1 - lo.1 + 1), (-lo.0, -lo.1))
 }
 
 impl Pipeline<'_> {
@@ -171,6 +209,7 @@ impl Pipeline<'_> {
     }
 
     /// What the lenses need around the center, at most `max_half` (half the monitor) each way.
+    /// A zoom moved off the center shows in its corner (see [`zoom_at`]).
     pub fn sizes(&self, max_half: (i32, i32)) -> Sizes {
         let f = self.factor();
         let zoom_src = self.zoom.map(|z| {
@@ -179,14 +218,11 @@ impl Pipeline<'_> {
         });
         let screen = [self.invert, self.filter].into_iter().flatten().map(|l| (l.half().0 as i32, l.half().1 as i32));
         let src = zoom_src.into_iter().chain(screen).fold((0, 0), max2);
-        let out = [self.zoom, self.invert, self.filter].into_iter().flatten().map(|l| {
-            let (w, h) = l.half();
-            let pad = l.border as i32 + 2;
-            (w as i32 + pad, h as i32 + pad)
-        });
-        let out = out.fold((0, 0), max2);
-        let side = |(w, h): (i32, i32)| (2 * w.min(max_half.0) + 1, 2 * h.min(max_half.1) + 1);
-        Sizes { cap: side(src), out: side(out) }
+        let cap = (2 * src.0.min(max_half.0) + 1, 2 * src.1.min(max_half.1) + 1);
+        let zoom_at = self.zoom.map_or((0, 0), |z| zoom_at(z, max_half));
+        let boxes = [(self.zoom, zoom_at), (self.invert, (0, 0)), (self.filter, (0, 0))];
+        let (out, center) = canvas(boxes.into_iter().filter_map(|(l, at)| Some((at, padded(l?)))), max_half);
+        Sizes { cap, out, center, zoom_at }
     }
 }
 
@@ -312,15 +348,16 @@ fn premultiplied(c: Rgba, coverage: f32) -> [f32; 4] {
     [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
 }
 
-/// Draws the lenses of `p` around the middle pixel of `out`, the CPU twin of the GPU
-/// shader. `cap` is a BGRA screen grab of `cap_size` with the screen center in its
-/// middle pixel. `cross` (from [`crosshair`]) is magnified into the zoom lens like
-/// the screen behind it. Sharpening, edge outlines and the motion highlight are left
-/// to the GPU (the CPU path keeps no previous frame).
-pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, cross: Option<&Pixmap>) {
+/// Draws the lenses of `p` into `out` (of `sizes.out`), the CPU twin of the GPU shader.
+/// `cap` is a BGRA screen grab of `sizes.cap` with the screen center in its middle
+/// pixel. `cross` (from [`crosshair`]) is magnified into the zoom lens like the screen
+/// behind it. Sharpening, edge outlines and the motion highlight are left to the GPU
+/// (the CPU path keeps no previous frame).
+pub fn lenses(out: &mut Pixmap, cap: &[u8], sizes: &Sizes, p: &Pipeline, cross: Option<&Pixmap>) {
     let (w, h) = (out.width() as i32, out.height() as i32);
-    let (ox, oy) = (w / 2, h / 2);
-    let (cw, ch) = cap_size;
+    let (ox, oy) = sizes.center;
+    let (cw, ch) = sizes.cap;
+    let (ax, ay) = sizes.zoom_at;
     let src = |x: i32, y: i32| -> [u8; 3] {
         let (x, y) = ((cw / 2 + x).clamp(0, cw - 1), (ch / 2 + y).clamp(0, ch - 1));
         let i = ((y * cw + x) * 4) as usize;
@@ -335,9 +372,11 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, 
         let dy = y - oy;
         for x in 0..w {
             let dx = x - ox;
-            let in_zoom = p.zoom.is_some_and(|z| outside(z, dx as f32, dy as f32, 1.0) <= 0.0);
+            // From the middle of the zoom lens, which shows the screen center.
+            let (zx, zy) = (dx - ax, dy - ay);
+            let in_zoom = p.zoom.is_some_and(|z| outside(z, zx as f32, zy as f32, 1.0) <= 0.0);
             // Screen pixel shown here: magnified inside the zoom lens, 1:1 elsewhere.
-            let (sx, sy) = if in_zoom { (zoomed(dx, f), zoomed(dy, f)) } else { (dx, dy) };
+            let (sx, sy) = if in_zoom { (zoomed(zx, f), zoomed(zy, f)) } else { (dx, dy) };
             let on_screen = |l: Option<&Lens>| l.is_some_and(|l| outside(l, sx as f32, sy as f32, 1.0) <= 0.0);
             let (in_invert, in_filter) = (on_screen(p.invert), on_screen(p.filter));
             let mut px = [0.0; 4];
@@ -355,7 +394,7 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, 
                     // Nearest neighbour, the same cell the zoomed screen pixel uses.
                     let ext = cross.width() as i32 / 2;
                     let cell = |d: i32| (d as f32 / f + ext as f32 + 0.5 + NUDGE).floor() as i32;
-                    let (u, v) = (cell(dx), cell(dy));
+                    let (u, v) = (cell(zx), cell(zy));
                     if (0..cross.width() as i32).contains(&u) && (0..cross.height() as i32).contains(&v) {
                         let i = ((v * cross.width() as i32 + u) * 4) as usize;
                         let c = &cross.data()[i..i + 4];
@@ -364,10 +403,10 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, 
                 }
             }
             // Borders of the filter and inversion are magnified with the screen inside the zoom lens.
-            let scale = if in_zoom { f } else { 1.0 };
-            for (lens, s) in [(p.zoom, 1.0), (p.invert, scale), (p.filter, scale)] {
+            let (scale, at) = if in_zoom { (f, (zx, zy)) } else { (1.0, (dx, dy)) };
+            for (lens, s, (bx, by)) in [(p.zoom, 1.0, (zx, zy)), (p.invert, scale, at), (p.filter, scale, at)] {
                 if let Some(l) = lens.filter(|l| l.border > 0) {
-                    let cov = border_coverage(outside(l, dx as f32, dy as f32, s), l.border);
+                    let cov = border_coverage(outside(l, bx as f32, by as f32, s), l.border);
                     if cov > 0.0 {
                         px = over(px, premultiplied(l.border_color, cov));
                     }
@@ -402,9 +441,8 @@ pub const ZOOM_PREVIEW: Rgba = [0, 200, 255, 255];
 pub const INVERT_PREVIEW: Rgba = [255, 80, 200, 255];
 pub const FILTER_PREVIEW: Rgba = [255, 196, 0, 255];
 
-/// Outline of `l`'s shape grown by `grow`, `width` wide, around the middle of `pm`.
-fn outline(pm: &mut Pixmap, l: &Lens, grow: f32, width: f32, color: Rgba) {
-    let (cx, cy) = (pm.width() as f32 / 2.0, pm.height() as f32 / 2.0);
+/// Outline of `l`'s shape grown by `grow`, `width` wide, around point (`cx`, `cy`) of `pm`.
+fn outline(pm: &mut Pixmap, l: &Lens, (cx, cy): (f32, f32), grow: f32, width: f32, color: Rgba) {
     let (w, h) = l.half();
     let (w, h) = (w as f32 + 0.5 + grow + width / 2.0, h as f32 + 0.5 + grow + width / 2.0);
     let path = match l.shape {
@@ -416,18 +454,20 @@ fn outline(pm: &mut Pixmap, l: &Lens, grow: f32, width: f32, color: Rgba) {
     }
 }
 
-/// Each lens's shape as a colored outline, for sizing them in the settings window.
-/// At most `max_half` (half the monitor) each way from the center.
-pub fn lens_outlines(lenses: &[(&Lens, Rgba)], max_half: (i32, i32)) -> Pixmap {
-    let (w, h) = lenses.iter().map(|(l, _)| (l.half().0 as i32 + 4, l.half().1 as i32 + 4)).fold((0, 0), max2);
-    let (w, h) = (2 * w.min(max_half.0) + 1, 2 * h.min(max_half.1) + 1);
+/// Each lens's shape as a colored outline around its middle (from the screen center),
+/// for sizing them in the settings window. At most `max_half` (half the monitor) each
+/// way from the center. Also returns the pixmap's middle pixel, from the screen center.
+pub fn lens_outlines(lenses: &[(&Lens, (i32, i32), Rgba)], max_half: (i32, i32)) -> (Pixmap, (i32, i32)) {
+    let boxes = lenses.iter().map(|(l, at, _)| (*at, (l.half().0 as i32 + 4, l.half().1 as i32 + 4)));
+    let ((w, h), center) = canvas(boxes, max_half);
     let mut pm = Pixmap::new(w as u32, h as u32).expect("lens size is clamped");
-    for (lens, color) in lenses {
+    for (lens, at, color) in lenses {
+        let mid = ((center.0 + at.0) as f32 + 0.5, (center.1 + at.1) as f32 + 0.5);
         // Dark halo under the color keeps the outline visible on any background.
-        outline(&mut pm, lens, -1.0, 4.0, [0, 0, 0, 150]);
-        outline(&mut pm, lens, 0.0, 2.0, *color);
+        outline(&mut pm, lens, mid, -1.0, 4.0, [0, 0, 0, 150]);
+        outline(&mut pm, lens, mid, 0.0, 2.0, *color);
     }
-    pm
+    (pm, (w / 2 - center.0, h / 2 - center.1))
 }
 
 #[cfg(test)]
@@ -529,7 +569,7 @@ mod tests {
         let ci = ((ch / 2 * cw + cw / 2) * 4) as usize;
         cap[ci..ci + 3].copy_from_slice(&[255, 255, 255]);
         let mut out = Pixmap::new(s.out.0 as u32, s.out.1 as u32).unwrap();
-        lenses(&mut out, &cap, s.cap, p, cross);
+        lenses(&mut out, &cap, &s, p, cross);
         (out, s.out.0 / 2, s.out.1 / 2)
     }
 
@@ -567,6 +607,33 @@ mod tests {
         let s = pipe(Some(&l), None, None).sizes(SCREEN);
         assert_eq!(s.out, (2 * 1280 + 1, 2 * 720 + 1));
         assert_eq!(s.cap, (2 * 668 + 1, 2 * 668 + 1), "2000 / 3x, rounded up, plus one");
+        let corner = Lens { position: crate::config::LensPosition::TopRight, ..l };
+        assert_eq!(pipe(Some(&corner), None, None).sizes(SCREEN), s, "too big for a corner: stays on the center");
+    }
+
+    #[test]
+    fn a_moved_zoom_shows_the_center_in_its_corner() {
+        let mut cfg = Config::default(); // zoom 3x radius 150
+        cfg.zoom = Lens { border: 0, position: crate::config::LensPosition::TopRight, margin: 20, ..cfg.zoom };
+        cfg.invert.radius = 30;
+        let p = pipe(Some(&cfg.zoom), Some(&cfg.invert), None);
+        let s = p.sizes(SCREEN);
+        assert_eq!(s.zoom_at, (1280 - 20 - 152, -(720 - 20 - 152)), "20 px from the edges, 2 px padding included");
+        assert_eq!((s.out, s.center), ((32 + 1260 + 1, 700 + 32 + 1), (32, 700)), "from the inversion to the corner, on the monitor");
+        let (out, _, _) = run(&p, None);
+        let (zx, zy) = (s.center.0 + s.zoom_at.0, s.center.1 + s.zoom_at.1);
+        assert_eq!(px(&out, zx, zy), [0, 0, 0, 255], "white center, inverted and magnified in the corner");
+        assert_eq!(px(&out, zx + 60, zy), [155, 155, 155, 255], "screen px 20 is inside the inversion, shown at 60");
+        assert_eq!(px(&out, zx + 120, zy), [100, 100, 100, 255], "screen px 40 is outside the inversion");
+        let (cx, cy) = s.center;
+        assert_eq!(px(&out, cx, cy), [0, 0, 0, 255], "the inversion stays on the center, 1:1");
+        assert_eq!(px(&out, cx + 20, cy), [155, 155, 155, 255]);
+        assert_eq!(px(&out, cx + 40, cy)[3], 0, "no zoom over the center");
+
+        let (pm, middle) = lens_outlines(&[(&cfg.zoom, s.zoom_at, ZOOM_PREVIEW), (&cfg.invert, (0, 0), INVERT_PREVIEW)], SCREEN);
+        let center = (pm.width() as i32 / 2 - middle.0, pm.height() as i32 / 2 - middle.1);
+        assert_eq!(px(&pm, center.0 + s.zoom_at.0 + 151, center.1 + s.zoom_at.1)[..3], ZOOM_PREVIEW[..3], "zoom outline in its corner");
+        assert_eq!(px(&pm, center.0 + 31, center.1)[..3], INVERT_PREVIEW[..3]);
     }
 
     #[test]
@@ -629,7 +696,8 @@ mod tests {
     #[test]
     fn outlines_mark_every_lens() {
         let cfg = Config::default(); // zoom radius 150, invert radius 100, filter rect 240 x 135
-        let pm = lens_outlines(&[(&cfg.zoom, ZOOM_PREVIEW), (&cfg.invert, INVERT_PREVIEW), (&cfg.filter, FILTER_PREVIEW)], SCREEN);
+        let (pm, middle) = lens_outlines(&[(&cfg.zoom, (0, 0), ZOOM_PREVIEW), (&cfg.invert, (0, 0), INVERT_PREVIEW), (&cfg.filter, (0, 0), FILTER_PREVIEW)], SCREEN);
+        assert_eq!(middle, (0, 0), "centered on the screen center");
         let (mx, my) = (pm.width() as i32 / 2, pm.height() as i32 / 2);
         assert_eq!(px(&pm, mx + 151, my)[..3], ZOOM_PREVIEW[..3]);
         assert_eq!(px(&pm, mx + 101, my)[..3], INVERT_PREVIEW[..3]);

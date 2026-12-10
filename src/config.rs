@@ -35,6 +35,8 @@ pub const IMAGE_SCALE: RangeInclusive<f32> = 0.1..=4.0;
 /// Circle radius, and half the width or height of a rectangle.
 pub const LENS_RADIUS: RangeInclusive<u32> = 10..=MAX_RADIUS;
 pub const LENS_BORDER: RangeInclusive<u32> = 0..=MAX_THICK;
+/// Gap between a zoom lens moved off the center and the monitor edges.
+pub const LENS_MARGIN: RangeInclusive<u32> = 0..=500;
 pub const ZOOM_FACTOR: RangeInclusive<f32> = 1.0..=10.0;
 pub const CONTRAST: RangeInclusive<f32> = 0.5..=3.0;
 pub const BRIGHTNESS: RangeInclusive<f32> = -0.5..=0.5;
@@ -330,6 +332,31 @@ pub enum Smoothing {
     Fxaa,
 }
 
+/// Where the zoom lens shows the magnified screen center.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum LensPosition {
+    /// Over the screen center itself.
+    #[default]
+    Center,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl LensPosition {
+    /// Direction from the screen center, -1, 0 or 1 on each axis.
+    pub fn direction(self) -> (i32, i32) {
+        match self {
+            Self::Center => (0, 0),
+            Self::TopLeft => (-1, -1),
+            Self::TopRight => (1, -1),
+            Self::BottomLeft => (-1, 1),
+            Self::BottomRight => (1, 1),
+        }
+    }
+}
+
 /// Zoom, color inversion or filter lens around the screen center.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -344,6 +371,10 @@ pub struct Lens {
     pub factor: f32,
     /// Only the zoom lens uses it.
     pub smoothing: Smoothing,
+    /// Where the magnified image shows; only the zoom lens uses it.
+    pub position: LensPosition,
+    /// Gap to the monitor edges away from the center; only the zoom lens uses it.
+    pub margin: u32,
     pub border: u32,
     pub border_color: Rgba,
     pub mode: KeyMode,
@@ -359,6 +390,8 @@ impl Default for Lens {
             half_height: 135,
             factor: 3.0,
             smoothing: Smoothing::Off,
+            position: LensPosition::Center,
+            margin: 20,
             border: 2,
             border_color: [255, 255, 255, 200],
             mode: KeyMode::Hold,
@@ -724,6 +757,7 @@ impl Lens {
         self.half_height = clamp_to(self.half_height, &LENS_RADIUS);
         self.factor = if self.factor.is_finite() { clamp_to(self.factor, &ZOOM_FACTOR) } else { 2.0 };
         self.border = clamp_to(self.border, &LENS_BORDER);
+        self.margin = clamp_to(self.margin, &LENS_MARGIN);
     }
 }
 
@@ -991,7 +1025,7 @@ mod tests {
         assert!(ROTATION.contains(&c.rotation));
 
         let end = *LENS_RADIUS.end();
-        let mut lens = Lens { radius: end, half_width: end, half_height: end, border: *LENS_BORDER.end(), ..Lens::default() };
+        let mut lens = Lens { radius: end, half_width: end, half_height: end, border: *LENS_BORDER.end(), margin: *LENS_MARGIN.end(), ..Lens::default() };
         let before = lens;
         lens.sanitize();
         assert_eq!(lens, before);
@@ -1075,6 +1109,7 @@ mod tests {
         let mut cfg: Config = serde_json::from_str(r#"{"zoom":{"radius":200,"factor":2.0}}"#).unwrap();
         cfg.sanitize();
         assert_eq!((cfg.zoom.shape, cfg.zoom.radius, cfg.zoom.factor), (LensShape::Circle, 200, 2.0));
+        assert_eq!((cfg.zoom.position, cfg.zoom.margin), (LensPosition::Center, 20), "zoom over the center");
         assert_eq!(cfg.filter, Config::default().filter);
         assert_eq!(cfg.grade, ColorGrade::default());
     }

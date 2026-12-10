@@ -9,7 +9,7 @@
 mod gpu;
 mod win;
 
-use crate::config::{self, Config, Hotkey, KeyMode, Lens};
+use crate::config::{self, Config, Hotkey, KeyMode, Lens, LensPosition};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State};
 use crate::render::{self, Pipeline};
@@ -261,9 +261,10 @@ pub fn run(shared: Arc<Shared>) {
             z.factor = f;
         }
         let pipeline = Pipeline { zoom: held[0].as_ref(), invert: held[1].as_ref(), filter: held[2].as_ref(), opacity: fade, ..on };
-        // While zooming, the lens draws the crosshair magnified instead of this window.
+        // While zooming, the lens draws the crosshair magnified. Over the screen center it
+        // stands in for this window; a zoom shown in a corner leaves the aim area in view.
         let cross_in_lens = visible && allowed && zoom.is_some();
-        if !visible || !allowed || cross_in_lens {
+        if !visible || !allowed || zoom.is_some_and(|z| z.position == LensPosition::Center) {
             cross_win.hide();
             drawn = None;
         } else if drawn != Some((seen_rev, center)) {
@@ -329,8 +330,10 @@ pub fn run(shared: Arc<Shared>) {
             }
             if lens_preview {
                 if preview_drawn != Some((seen_rev, center)) {
-                    let outlines = [(&look.zoom, render::ZOOM_PREVIEW), (&look.invert, render::INVERT_PREVIEW), (&look.filter, render::FILTER_PREVIEW)];
-                    lens_win.present(&render::lens_outlines(&outlines, max_half), center);
+                    let zoom_at = render::zoom_at(&look.zoom, max_half);
+                    let outlines = [(&look.zoom, zoom_at, render::ZOOM_PREVIEW), (&look.invert, (0, 0), render::INVERT_PREVIEW), (&look.filter, (0, 0), render::FILTER_PREVIEW)];
+                    let (pm, middle) = render::lens_outlines(&outlines, max_half);
+                    lens_win.present(&pm, (center.0 + middle.0, center.1 + middle.1));
                     cross_win.raise();
                     preview_drawn = Some((seen_rev, center));
                 }
@@ -390,9 +393,9 @@ pub fn run(shared: Arc<Shared>) {
             smooth(&mut levels, render::luma_samples(grab, sizes.cap, (w as i32, h as i32), 8));
         }
         let mut out = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).expect("lens size is clamped to the monitor");
-        render::lenses(&mut out, grab, sizes.cap, &pipeline, cross_in_lens.then_some(&cross));
+        render::lenses(&mut out, grab, &sizes, &pipeline, cross_in_lens.then_some(&cross));
         let was_shown = lens_win.shown();
-        lens_win.present(&out, center);
+        lens_win.present(&out, sizes.middle(center));
         if !was_shown {
             cross_win.raise();
         }

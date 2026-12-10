@@ -1,7 +1,7 @@
 //! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general.
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensShape, Smoothing};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, Smoothing};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -25,8 +25,8 @@ impl App {
 
     pub(super) fn lenses_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         hint(ui, t(
-            "All lenses sit on the screen center. While this tab is open, their shapes are outlined on the screen in the colors next to the titles. The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two.",
-            "Alle Lupen sitzen in der Bildschirmmitte. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann gezoomt, der Zoom vergrößert also die beiden anderen mit.",
+            "All lenses sit on the screen center; the zoom can also show the magnified center in a corner. While this tab is open, their shapes are outlined on the screen in the colors next to the titles. The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two.",
+            "Alle Lupen sitzen in der Bildschirmmitte; der Zoom kann die vergrößerte Mitte auch in einer Ecke zeigen. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann gezoomt, der Zoom vergrößert also die beiden anderen mit.",
         ));
         ui.add_space(theme::SP_2);
         let mut own = cfg.crosshair().lenses.is_some();
@@ -326,6 +326,29 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
                 "Sharp bilinear behält die Pixelblöcke und glättet nur ihre Kanten. Bilinear und Bicubic verwischen die Pixel weich, Bicubic bleibt schärfer. FXAA glättet die Treppenstufen der Blöcke. Das Crosshair in der Lupe bleibt scharf.",
             ));
             ui.end_row();
+            ui.label(t("Position", "Position"));
+            let places = [
+                (LensPosition::Center, t("Center", "Mitte")),
+                (LensPosition::TopLeft, t("Top left", "Oben links")),
+                (LensPosition::TopRight, t("Top right", "Oben rechts")),
+                (LensPosition::BottomLeft, t("Bottom left", "Unten links")),
+                (LensPosition::BottomRight, t("Bottom right", "Unten rechts")),
+            ];
+            let current = places.iter().find(|(p, _)| *p == lens.position).map_or("", |(_, l)| l);
+            egui::ComboBox::from_id_salt((id, "position")).selected_text(current).show_ui(ui, |ui| {
+                for (p, label) in places {
+                    ui.selectable_value(&mut lens.position, p, label);
+                }
+            }).response.on_hover_text(t(
+                "Where the magnified screen center shows. In a corner, like a picture in picture, the aim area and the crosshair stay in view.",
+                "Wo die vergrößerte Bildschirmmitte erscheint. In einer Ecke, wie ein Bild im Bild, bleiben Zielbereich und Crosshair sichtbar.",
+            ));
+            ui.end_row();
+            if lens.position != LensPosition::Center {
+                ui.label(t("Distance to the edge", "Abstand zum Rand"));
+                ui.add(egui::Slider::new(&mut lens.margin, config::LENS_MARGIN).suffix(" px"));
+                ui.end_row();
+            }
         }
         slider(ui, t("Border", "Rand"), &mut lens.border, config::LENS_BORDER);
         color(ui, t("Border color", "Randfarbe"), &mut lens.border_color);

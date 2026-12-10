@@ -25,7 +25,7 @@ Texture2D<float4> screen : register(t0);
 Texture2D<float4> cross : register(t1);
 Texture2D<float4> previous : register(t2); // the frame captured before `screen`, bound only for the motion highlight
 cbuffer P : register(b0) {
-    float2 outHalf; float2 srcCenter;
+    float2 outCenter; float2 srcCenter; // outCenter: render::Sizes::center
     float2 srcSize; float2 crossSize;
     float factor; float crossExt; float levelsLo; float levelsHi;
     float contrast; float brightness; float gamma; float saturation;
@@ -34,7 +34,7 @@ cbuffer P : register(b0) {
     float4 border[3]; // premultiplied border colors
     float4 vision[3]; // daltonization matrix rows
     float4 highlight; // on, hue, width
-    float4 extra;     // edge outline strength, motion highlight on, unused, unused
+    float4 extra;     // edge outline strength, motion highlight on, middle of the zoom lens from the screen center (render::Sizes::zoom_at)
 };
 static const float3 LUMA = float3(0.299, 0.587, 0.114);
 // The CPU twin adds the same nudge, so a quotient a hair below .5 rounds alike.
@@ -152,14 +152,15 @@ float3 zoomColor(float2 d, float2 s) {
 }
 
 float4 ps(float4 pos : SV_Position) : SV_Target {
-    float2 d = floor(pos.xy) - outHalf;
-    bool inZoom = inside(lens[0], d);
-    float2 s = inZoom ? zoomed(d) : d;
+    float2 d = floor(pos.xy) - outCenter;
+    float2 z = d - extra.zw; // from the middle of the zoom lens, which shows the screen center
+    bool inZoom = inside(lens[0], z);
+    float2 s = inZoom ? zoomed(z) : d;
     bool inInvert = inside(lens[1], s);
     bool inFilter = inside(lens[2], s);
     float4 px = 0;
     if (inZoom || inInvert || inFilter) {
-        float3 c = inZoom ? zoomColor(d, s) : load(s);
+        float3 c = inZoom ? zoomColor(z, s) : load(s);
         if (inFilter) {
             if (sharpness > 0) c = sharpen(c, s);
             c = grade(c);
@@ -169,14 +170,14 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
         if (inInvert) c = 1 - c;
         px = float4(c, 1);
         if (inZoom && crossSize.x > 0) {
-            float2 u = floor(d / factor + crossExt + 0.5 + NUDGE);
+            float2 u = floor(z / factor + crossExt + 0.5 + NUDGE);
             if (all(u >= 0) && all(u < crossSize)) px = over(px, cross.Load(int3(u, 0)));
         }
     }
     float scale = inZoom ? factor : 1;
     [unroll] for (int i = 0; i < 3; i++) {
         if (lens[i].x > 0.5 && lens[i].w > 0) {
-            float e = outside(lens[i], d, i == 0 ? 1 : scale) + 0.5;
+            float e = outside(lens[i], (i == 0 || inZoom) ? z : d, i == 0 ? 1 : scale) + 0.5;
             float cov = saturate(e) - saturate(e - lens[i].w);
             px = over(px, border[i] * cov);
         }
@@ -199,7 +200,7 @@ const LUMA_SIDE: u32 = 64;
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Constants {
-    out_half: [f32; 2],
+    out_center: [f32; 2],
     src_center: [f32; 2],
     src_size: [f32; 2],
     cross_size: [f32; 2],
@@ -223,11 +224,11 @@ struct Constants {
 }
 
 impl Constants {
-    fn new(p: &Pipeline, out: (i32, i32), src_center: (i32, i32), src_size: (i32, i32), cross: Option<u32>) -> Self {
+    fn new(p: &Pipeline, sizes: Sizes, src_center: (i32, i32), src_size: (i32, i32), cross: Option<u32>) -> Self {
         let g = &p.grade;
         let (lo, hi) = if g.auto_levels { p.levels } else { (0.0, 1.0) };
         let mut c = Constants {
-            out_half: [(out.0 / 2) as f32, (out.1 / 2) as f32],
+            out_center: [sizes.center.0 as f32, sizes.center.1 as f32],
             src_center: [src_center.0 as f32, src_center.1 as f32],
             src_size: [src_size.0 as f32, src_size.1 as f32],
             cross_size: cross.map_or([0.0; 2], |s| [s as f32; 2]),
@@ -243,7 +244,7 @@ impl Constants {
             opacity: p.opacity,
             smoothing: p.zoom.map_or(0.0, |z| z.smoothing as u8 as f32),
             highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
-            extra: [g.edges, g.motion as u8 as f32, 0.0, 0.0],
+            extra: [g.edges, g.motion as u8 as f32, sizes.zoom_at.0 as f32, sizes.zoom_at.1 as f32],
             ..Default::default()
         };
         let m = crate::render::vision_matrix(g.color_vision);
@@ -370,8 +371,8 @@ impl Renderer {
         Ok(())
     }
 
-    fn constants(&self, p: &Pipeline, out: (i32, i32), src_center: (i32, i32), src_size: (i32, i32), with_cross: bool) -> Constants {
-        Constants::new(p, out, src_center, src_size, self.cross.as_ref().filter(|_| with_cross).map(|c| c.1))
+    fn constants(&self, p: &Pipeline, sizes: Sizes, src_center: (i32, i32), src_size: (i32, i32), with_cross: bool) -> Constants {
+        Constants::new(p, sizes, src_center, src_size, self.cross.as_ref().filter(|_| with_cross).map(|c| c.1))
     }
 
     fn bind(&self, c: &Constants, screen: &ID3D11ShaderResourceView, previous: Option<&ID3D11ShaderResourceView>, target: &ID3D11RenderTargetView, size: (u32, u32), ps: &ID3D11PixelShader) {
@@ -585,7 +586,7 @@ pub struct GpuLens {
     hdr_white: f32,
     window: Window,
     /// What the window shows now, to skip redrawing an unchanged lens.
-    drawn: Option<(Constants, (i32, i32), u64)>,
+    drawn: Option<(Constants, (i32, i32), Sizes, u64)>,
 }
 
 impl GpuLens {
@@ -724,7 +725,7 @@ impl GpuLens {
         }
     }
 
-    /// Draws one frame with the middle pixel on `center`. Waits for the screen to
+    /// Draws one frame of the screen around `center`. Waits for the screen to
     /// change first (at most `WAIT_MS`), which paces the overlay loop to the refresh
     /// rate without spinning; with nothing new under the lens and nothing changed in
     /// the lenses it draws nothing. Returns the auto-levels samples the GPU has ready, if any.
@@ -738,21 +739,21 @@ impl GpuLens {
         self.track_motion(p.filter.is_some() && p.grade.motion)?;
         let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
-        let mut c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
+        let mut c = self.renderer.constants(p, sizes, src_center, src_size, with_cross);
         c.hdr_white = self.hdr_white;
         if self.previous.is_none() {
             c.extra[1] = 0.0; // nothing to compare with yet
         }
         // Sampled even when nothing is drawn, so auto contrast settles on a still screen too.
         let samples = if p.filter.is_some() && p.grade.auto_levels { self.renderer.luma_samples(&c, &screen) } else { None };
-        let same = self.drawn == Some((c, center, self.renderer.cross_rev));
+        let same = self.drawn == Some((c, center, sizes, self.renderer.cross_rev));
         if !fresh && same && self.window.shown {
             return Ok(samples);
         }
-        let target = self.window.place(&self.renderer.dev, center, size)?;
+        let target = self.window.place(&self.renderer.dev, sizes.middle(center), size)?;
         self.renderer.draw(&c, &screen, self.previous.as_ref().map(|p| &p.1), &target, size);
         unsafe { self.window.swap.Present(0, DXGI_PRESENT(0)).ok()? };
-        self.drawn = Some((c, center, self.renderer.cross_rev));
+        self.drawn = Some((c, center, sizes, self.renderer.cross_rev));
         Ok(samples)
     }
 
@@ -777,7 +778,7 @@ impl GpuLens {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensShape, Smoothing};
+    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensPosition, LensShape, Smoothing};
     use crate::render;
 
     /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
@@ -805,7 +806,7 @@ mod tests {
         let (w, h) = (sizes.out.0 as u32, sizes.out.1 as u32);
         let out_desc = desc_2d((w, h), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
         let out = texture(&r.dev, &out_desc, None).unwrap();
-        let mut c = r.constants(p, sizes.out, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
+        let mut c = r.constants(p, sizes, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
         c.hdr_white = hdr_white;
         r.draw(&c, &src_view, prev_view.as_ref(), &target_view(&r.dev, &out).unwrap(), (w, h));
         let read = texture(&r.dev, &staging(out_desc), None).unwrap();
@@ -906,6 +907,8 @@ mod tests {
         let mut samples = 0;
         for i in 0..40 {
             cfg.zoom.radius = if i < 20 { 150 } else { 600 };
+            // Every other ten frames in a corner: the window moves and resizes off the center.
+            cfg.zoom.position = if i % 20 < 10 { LensPosition::Center } else { LensPosition::BottomRight };
             let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, motion: true, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };
             let t = std::time::Instant::now();
             if lens.frame(center, &p, p.sizes((640, 360)), true).expect("frame").is_some() {
@@ -934,12 +937,23 @@ mod tests {
         let cross = render::crosshair(&Crosshair::default());
 
         let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
-        render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
+        render::lenses(&mut cpu, &cap, &sizes, &p, Some(&cross));
         for hdr_white in [0.0, 2.5] {
             let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), hdr_white, None);
             let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(worst <= 2, "largest channel difference {worst} (HDR white {hdr_white})");
         }
+        // The zoom in a corner, inversion and filter still on the center (and magnified in the zoom).
+        let corner = Lens { position: LensPosition::BottomLeft, ..cfg.zoom };
+        let moved = Pipeline { zoom: Some(&corner), ..p };
+        let moved_sizes = moved.sizes((400, 300));
+        assert_eq!(moved_sizes.cap, sizes.cap, "same capture, so the same noise fits");
+        assert!(moved_sizes.zoom_at.0 < -200 && moved_sizes.zoom_at.1 > 100, "moved: {:?}", moved_sizes.zoom_at);
+        let mut cpu = Pixmap::new(moved_sizes.out.0 as u32, moved_sizes.out.1 as u32).unwrap();
+        render::lenses(&mut cpu, &cap, &moved_sizes, &moved, Some(&cross));
+        let gpu = gpu_lenses(&cap, sizes.cap, &moved, moved_sizes, Some(&cross), 0.0, None);
+        let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 2, "largest channel difference {worst} with the zoom in a corner");
         // Color vision aid and hue highlight, each on its own.
         for grade in [
             ColorGrade { color_vision: crate::config::ColorVision::Deutan, ..ColorGrade::NEUTRAL },
@@ -947,7 +961,7 @@ mod tests {
         ] {
             let p = Pipeline { grade, ..p };
             let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
-            render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
+            render::lenses(&mut cpu, &cap, &sizes, &p, Some(&cross));
             let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), 0.0, None);
             let off = cpu.data().iter().zip(&gpu).filter(|(a, b)| a.abs_diff(**b) > 2).count();
             // A hue exactly between two channel maxima can fall either way; allow a handful.
