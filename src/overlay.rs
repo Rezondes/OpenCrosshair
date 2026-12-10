@@ -331,8 +331,10 @@ pub fn run(shared: Arc<Shared>) {
     let mut drawn: Option<(u64, (i32, i32))> = None;
     let mut center = (0, 0);
     let mut cross_excluded = None;
-    let mut last_housekeeping = Instant::now() - Duration::from_secs(10);
-    let mut last_game_check = last_housekeeping;
+    // None = never ran, so both fire on the first tick. (Subtracting from
+    // Instant::now() would panic right after boot.)
+    let mut last_housekeeping: Option<Instant> = None;
+    let mut last_game_check: Option<Instant> = None;
     let mut fg_exe: Option<String> = None;
     let mut in_game = false;
     let mut preview_drawn: Option<(u64, (i32, i32))> = None;
@@ -345,9 +347,9 @@ pub fn run(shared: Arc<Shared>) {
         let settings_focused = fg != 0 && fg == settings_hwnd;
         // The settings window stops updating its state while hidden or minimized, so check here.
         let settings_shown = settings_hwnd != 0 && unsafe { IsWindowVisible(settings_hwnd as HWND) != 0 && IsIconic(settings_hwnd as HWND) == 0 };
-        let game_check = last_game_check.elapsed() > Duration::from_millis(250);
+        let game_check = last_game_check.is_none_or(|t| t.elapsed() > Duration::from_millis(250));
         let (exe_changed, exe) = if game_check {
-            last_game_check = Instant::now();
+            last_game_check = Some(Instant::now());
             let exe = system::foreground_exe();
             (exe != fg_exe, Some(exe))
         } else {
@@ -393,8 +395,8 @@ pub fn run(shared: Arc<Shared>) {
             shared.show_settings();
         }
 
-        if monitor_moved || last_housekeeping.elapsed() > Duration::from_secs(1) {
-            last_housekeeping = Instant::now();
+        if monitor_moved || last_housekeeping.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            last_housekeeping = Some(Instant::now());
             center = system::monitor_center(&cfg.monitor);
             // Games and other overlays fight for the top; the crosshair must win over our lens too.
             lens_win.raise();
