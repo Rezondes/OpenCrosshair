@@ -1,8 +1,8 @@
 //! Layer editor on the crosshair page: the layer list, the selected layer's card, its
 //! pixel art and its animation.
 
-use super::crosshair::outline;
-use super::{App, card_full, color, slider};
+use super::crosshair::{outline, part_color};
+use super::{App, card_full, slider};
 use crate::config::{self, Animation, Crosshair, Layer, PixelArt, Rgba, Shape};
 use crate::i18n::t;
 use crate::theme::{self, icon};
@@ -283,7 +283,7 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
                 }
             }
             if !matches!(l.shape, Shape::Pixels(_)) {
-                color(ui, t("Color", "Farbe"), &mut l.color);
+                part_color(ui, &mut l.color, &mut l.adaptive);
                 outline(ui, &mut l.outline);
             }
             ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t(

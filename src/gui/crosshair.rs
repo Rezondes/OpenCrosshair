@@ -1,7 +1,7 @@
 //! Crosshair editor and its preview.
 
-use super::{App, card_full, color, slider};
-use crate::config::{self, Config, Crosshair, DotShape, ImageLayer, Outline};
+use super::{App, card_full, slider};
+use crate::config::{self, Config, Crosshair, DotShape, ImageLayer, Outline, Rgba};
 use crate::i18n::t;
 use crate::render;
 use crate::theme::{self, icon};
@@ -182,7 +182,7 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
         ui.label(t("T-style", "T-Form"));
         ui.checkbox(&mut l.t_style, t("no top line", "ohne obere Linie"));
         ui.end_row();
-        color(ui, t("Color", "Farbe"), &mut l.color);
+        part_color(ui, &mut l.color, &mut l.adaptive);
         outline(ui, &mut l.outline);
         ui.label(t("Spread", "Spreizung")).on_hover_text(t(
             "The lines move apart by this many pixels while W, A, S or D (moving) or the left mouse button (firing) is held, and ease back when released. Only shown on the overlay.",
@@ -225,14 +225,14 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
             ui.selectable_value(&mut d.shape, DotShape::Circle, t("Circle", "Rund"));
         });
         ui.end_row();
-        color(ui, t("Color", "Farbe"), &mut d.color);
+        part_color(ui, &mut d.color, &mut d.adaptive);
         outline(ui, &mut d.outline);
     });
     let r = &mut c.ring;
     section(ui, "ring", t("Circle", "Kreis"), &mut r.enabled, |ui| {
         slider(ui, t("Radius", "Radius"), &mut r.radius, config::RING_RADIUS);
         slider(ui, t("Thickness", "Dicke"), &mut r.thickness, config::RING_THICKNESS);
-        color(ui, t("Color", "Farbe"), &mut r.color);
+        part_color(ui, &mut r.color, &mut r.adaptive);
         outline(ui, &mut r.outline);
     });
 }
@@ -243,9 +243,29 @@ pub(super) fn outline(ui: &mut Ui, o: &mut Outline) {
         ui.checkbox(&mut o.enabled, "");
         ui.spacing_mut().slider_width = 70.0;
         ui.add_enabled(o.enabled, egui::Slider::new(&mut o.thickness, config::OUTLINE));
-        ui.add_enabled_ui(o.enabled, |ui| ui.color_edit_button_srgba_unmultiplied(&mut o.color));
+        ui.add_enabled_ui(o.enabled, |ui| {
+            ui.color_edit_button_srgba_unmultiplied(&mut o.color);
+            adaptive_toggle(ui, &mut o.adaptive);
+        });
     });
     ui.end_row();
+}
+
+/// A part's color picker, with the toggle that makes it follow the background.
+pub(super) fn part_color(ui: &mut Ui, c: &mut Rgba, adaptive: &mut bool) {
+    ui.label(t("Color", "Farbe"));
+    ui.horizontal(|ui| {
+        ui.color_edit_button_srgba_unmultiplied(c);
+        adaptive_toggle(ui, adaptive);
+    });
+    ui.end_row();
+}
+
+fn adaptive_toggle(ui: &mut Ui, adaptive: &mut bool) {
+    ui.checkbox(adaptive, t("Adaptive", "Adaptiv")).on_hover_text(t(
+        "The color follows the background behind the crosshair, measured about ten times a second: its opposite hue, light over dark and dark over light, so it always stands out. The transparency picked here stays. An adaptive outline takes the opposite lightness, so it still frames its part. The crosshair is then hidden from OBS and screenshots, because it has to measure what is behind it.",
+        "Die Farbe folgt dem Hintergrund hinter dem Crosshair, etwa zehnmal pro Sekunde gemessen: sein Gegenfarbton, hell vor dunklem und dunkel vor hellem Hintergrund, damit sie sich immer abhebt. Die hier gewählte Transparenz bleibt. Eine adaptive Umrandung bekommt die umgekehrte Helligkeit, damit sie ihren Teil weiter einrahmt. Das Crosshair ist dann für OBS und Screenshots unsichtbar, weil es messen muss, was dahinter liegt.",
+    ));
 }
 
 fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl FnOnce(&mut Ui)) {
@@ -281,12 +301,6 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
         ui.end_row();
         ui.label(t("Opacity", "Deckkraft"));
         ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
-        ui.end_row();
-        ui.label(t("Adaptive color", "Adaptive Farbe")).on_hover_text(t(
-            "Switches to the inverted colors where they stand out more, e.g. black instead of white against the sky. The crosshair is then hidden from OBS and screenshots, because it has to measure what is behind it.",
-            "Wechselt auf die invertierten Farben, wo sie sich besser abheben, z. B. Schwarz statt Weiß vor dem Himmel. Das Crosshair ist dann für OBS und Screenshots unsichtbar, weil es messen muss, was dahinter liegt.",
-        ));
-        ui.checkbox(&mut c.adaptive_color, t("invert against bright or dark backgrounds", "vor hellem oder dunklem Hintergrund invertieren"));
         ui.end_row();
         ui.label(t("While aiming", "Beim Zielen")).on_hover_text(t(
             "Hides the crosshair while the right mouse button is held, e.g. when the game shows its own scope. Lenses stay on.",

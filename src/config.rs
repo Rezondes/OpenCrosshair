@@ -106,6 +106,8 @@ pub struct Outline {
     pub enabled: bool,
     pub thickness: u32,
     pub color: Rgba,
+    /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
+    pub adaptive: bool,
 }
 
 impl Outline {
@@ -118,7 +120,7 @@ impl Outline {
 
 impl Default for Outline {
     fn default() -> Self {
-        Self { enabled: true, thickness: 1, color: [0, 0, 0, 255] }
+        Self { enabled: true, thickness: 1, color: [0, 0, 0, 255], adaptive: false }
     }
 }
 
@@ -132,6 +134,8 @@ pub struct Lines {
     /// Hide the top arm (T-style).
     pub t_style: bool,
     pub color: Rgba,
+    /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
+    pub adaptive: bool,
     pub outline: Outline,
 }
 
@@ -152,6 +156,7 @@ impl Default for Lines {
             gap: 4,
             t_style: false,
             color: [0, 255, 0, 255],
+            adaptive: false,
             outline: Outline::default(),
         }
     }
@@ -171,6 +176,8 @@ pub struct Dot {
     pub size: u32,
     pub shape: DotShape,
     pub color: Rgba,
+    /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
+    pub adaptive: bool,
     pub outline: Outline,
 }
 
@@ -181,6 +188,7 @@ impl Default for Dot {
             size: 2,
             shape: DotShape::Square,
             color: [0, 255, 0, 255],
+            adaptive: false,
             outline: Outline::default(),
         }
     }
@@ -193,6 +201,8 @@ pub struct Ring {
     pub radius: u32,
     pub thickness: u32,
     pub color: Rgba,
+    /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
+    pub adaptive: bool,
     pub outline: Outline,
 }
 
@@ -203,6 +213,7 @@ impl Default for Ring {
             radius: 12,
             thickness: 1,
             color: [0, 255, 0, 255],
+            adaptive: false,
             outline: Outline { enabled: false, ..Outline::default() },
         }
     }
@@ -529,6 +540,8 @@ pub struct Layer {
     pub shape: Shape,
     /// Fill and outline of the shape.
     pub color: Rgba,
+    /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
+    pub adaptive: bool,
     pub outline: Outline,
     /// From the crosshair center to the layer's center, in pixels at scale 1.
     /// Scales and turns with the whole crosshair.
@@ -547,6 +560,7 @@ impl Default for Layer {
             visible: true,
             shape: Shape::kinds()[0].clone(),
             color: [255, 255, 255, 255],
+            adaptive: false,
             outline: Outline::default(),
             offset_x: 0,
             offset_y: 0,
@@ -562,11 +576,11 @@ impl Layer {
     /// unturned, so they draw and measure exactly like the lines, dot and ring.
     pub fn part(&self) -> Option<Crosshair> {
         let off = Crosshair { lines: Lines { enabled: false, ..Lines::default() }, ..Crosshair::default() };
-        let (color, outline) = (self.color, self.outline);
+        let (color, adaptive, outline) = (self.color, self.adaptive, self.outline);
         match self.shape {
-            Shape::Cross { length, thickness, gap } => Some(Crosshair { lines: Lines { enabled: true, length, thickness, gap, t_style: false, color, outline }, ..off }),
-            Shape::Dot { size } => Some(Crosshair { dot: Dot { enabled: true, size, shape: DotShape::Circle, color, outline }, ..off }),
-            Shape::Ring { radius, thickness } => Some(Crosshair { ring: Ring { enabled: true, radius, thickness, color, outline }, ..off }),
+            Shape::Cross { length, thickness, gap } => Some(Crosshair { lines: Lines { enabled: true, length, thickness, gap, t_style: false, color, adaptive, outline }, ..off }),
+            Shape::Dot { size } => Some(Crosshair { dot: Dot { enabled: true, size, shape: DotShape::Circle, color, adaptive, outline }, ..off }),
+            Shape::Ring { radius, thickness } => Some(Crosshair { ring: Ring { enabled: true, radius, thickness, color, adaptive, outline }, ..off }),
             Shape::Rect { .. } | Shape::Pixels(_) => None,
         }
     }
@@ -693,7 +707,9 @@ pub struct Crosshair {
     pub image: ImageLayer,
     /// Game executable (e.g. `cs2.exe`) that activates this profile. Not shared.
     pub game: String,
-    /// Switch to the inverted colors where they stand out more against the background.
+    /// Older configs and codes: every color followed the background. `sanitize` turns
+    /// this into each color's own `adaptive` flag and clears it; never written.
+    #[serde(skip_serializing)]
     pub adaptive_color: bool,
     /// Hide the crosshair while the right mouse button is held (aiming down sights).
     pub hide_while_aiming: bool,
@@ -1140,6 +1156,9 @@ impl Crosshair {
         self.scale = clamp_to(finite_or(self.scale, 1.0), &SCALE);
         self.offset_x = clamp_to(self.offset_x, &OFFSET);
         self.offset_y = clamp_to(self.offset_y, &OFFSET);
+        if std::mem::take(&mut self.adaptive_color) {
+            self.each_color(|_, adaptive, _| *adaptive = true);
+        }
         let l = &mut self.lines;
         l.length = clamp_to(l.length, &LINE_LENGTH);
         l.thickness = clamp_to(l.thickness, &LINE_THICKNESS);
@@ -1262,18 +1281,36 @@ impl Crosshair {
         c
     }
 
-    /// The same crosshair with every color inverted, for bright backgrounds.
-    /// The image layer keeps its colors.
-    pub fn inverted_colors(&self) -> Crosshair {
-        let inv = |c: &mut Rgba| *c = [255 - c[0], 255 - c[1], 255 - c[2], c[3]];
+    /// Every color with its `adaptive` flag and whether it is an outline: lines, dot,
+    /// ring and layers (a pixel art layer's color is unused).
+    fn each_color(&mut self, mut f: impl FnMut(&mut Rgba, &mut bool, bool)) {
+        let parts = [
+            (&mut self.lines.color, &mut self.lines.adaptive, &mut self.lines.outline),
+            (&mut self.dot.color, &mut self.dot.adaptive, &mut self.dot.outline),
+            (&mut self.ring.color, &mut self.ring.adaptive, &mut self.ring.outline),
+        ];
+        for (color, adaptive, outline) in parts.into_iter().chain(self.layers.iter_mut().map(|l| (&mut l.color, &mut l.adaptive, &mut l.outline))) {
+            f(color, adaptive, false);
+            f(&mut outline.color, &mut outline.adaptive, true);
+        }
+    }
+
+    /// Whether any color follows the background, so the overlay has to measure it.
+    pub fn adaptive(&self) -> bool {
+        let parts = [(self.lines.adaptive, self.lines.outline), (self.dot.adaptive, self.dot.outline), (self.ring.adaptive, self.ring.outline)];
+        parts.into_iter().chain(self.layers.iter().map(|l| (l.adaptive, l.outline))).any(|(a, o)| a || o.adaptive)
+    }
+
+    /// The crosshair as shown over the background: every adaptive fill color takes `fill`,
+    /// every adaptive outline `outline` (see `render::Tone`), each keeping its own alpha.
+    /// Display only: never store it.
+    pub fn with_adaptive(&self, fill: [u8; 3], outline: [u8; 3]) -> Crosshair {
         let mut c = self.clone();
-        for color in [&mut c.lines.color, &mut c.lines.outline.color, &mut c.dot.color, &mut c.dot.outline.color, &mut c.ring.color, &mut c.ring.outline.color] {
-            inv(color);
-        }
-        for l in &mut c.layers {
-            inv(&mut l.color);
-            inv(&mut l.outline.color);
-        }
+        c.each_color(|color, adaptive, is_outline| {
+            if *adaptive {
+                color[..3].copy_from_slice(if is_outline { &outline } else { &fill });
+            }
+        });
         c
     }
 
@@ -1544,7 +1581,7 @@ pub fn presets() -> Vec<Crosshair> {
         Crosshair {
             lines: Lines { enabled: false, ..Lines::default() },
             dot: Dot { enabled: true, size: 2, color: green, ..Dot::default() },
-            ring: Ring { enabled: true, radius: 14, thickness: 2, color: green, outline: Outline::default() },
+            ring: Ring { enabled: true, radius: 14, thickness: 2, color: green, adaptive: false, outline: Outline::default() },
             ..base("Circle dot")
         },
         Crosshair {
@@ -1690,6 +1727,25 @@ mod tests {
         assert!(cfg.profiles[0].layers.is_empty());
         let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","scale":1.5}"#));
         assert!(Crosshair::from_share_code(&old).unwrap().layers.is_empty());
+    }
+
+    #[test]
+    fn an_old_adaptive_profile_makes_every_color_adaptive_and_codes_carry_the_flags() {
+        let mut cfg: Config = serde_json::from_str(r#"{"profiles":[{"name":"Old","adaptive_color":true,"layers":[{"shape":{"kind":"Dot","size":3}}]}]}"#).unwrap();
+        cfg.sanitize();
+        let c = &cfg.profiles[0];
+        assert!(c.lines.adaptive && c.lines.outline.adaptive && c.dot.adaptive && c.ring.outline.adaptive);
+        assert!(c.layers[0].adaptive && c.layers[0].outline.adaptive);
+        assert!(!c.adaptive_color, "turned into the flags");
+        assert!(!serde_json::to_string(c).unwrap().contains("adaptive_color"), "never written again");
+        let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","adaptive_color":true}"#));
+        assert!(Crosshair::from_share_code(&old).unwrap().ring.adaptive, "an old code too");
+        let plain = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","lines":{"gap":2}}"#));
+        assert!(!Crosshair::from_share_code(&plain).unwrap().adaptive(), "an old code without it has none");
+        let mut c = Crosshair::default();
+        c.dot.outline.adaptive = true;
+        let back = Crosshair::from_share_code(&c.to_share_code()).unwrap();
+        assert!(back.dot.outline.adaptive && !back.dot.adaptive && back.adaptive());
     }
 
     #[test]

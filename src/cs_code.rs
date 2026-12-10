@@ -152,13 +152,13 @@ impl Cs {
     /// is as large as the lines are thick.
     fn crosshair(&self) -> Crosshair {
         let px = |v: f32| v.round().max(0.0) as u32;
-        let outline = Outline { enabled: self.outline.is_some(), thickness: px(self.outline.unwrap_or(1.0)).max(1), color: self.outline_color };
+        let outline = Outline { enabled: self.outline.is_some(), thickness: px(self.outline.unwrap_or(1.0)).max(1), color: self.outline_color, adaptive: false };
         let (length, thickness, gap, color) = (px(self.length), px(self.thickness).max(1), px(self.gap), self.color);
         Crosshair {
             name: t("CS crosshair", "CS-Crosshair").into(),
-            lines: Lines { enabled: self.shape == Shape::Cross, length, thickness, gap, t_style: self.t_style, color, outline },
+            lines: Lines { enabled: self.shape == Shape::Cross, length, thickness, gap, t_style: self.t_style, color, adaptive: false, outline },
             dot: Dot { enabled: self.dot || self.shape == Shape::DotOnly, size: thickness, color, outline, ..Dot::default() },
-            ring: Ring { enabled: self.shape == Shape::Circle, radius: (gap + length / 2).max(1), thickness, color, outline },
+            ring: Ring { enabled: self.shape == Shape::Circle, radius: (gap + length / 2).max(1), thickness, color, adaptive: false, outline },
             ..Crosshair::default()
         }
     }

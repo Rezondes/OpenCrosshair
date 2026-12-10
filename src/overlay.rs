@@ -146,8 +146,8 @@ pub fn run(shared: Arc<Shared>) {
 
     let mut seen_rev = u64::MAX;
     let mut cross = Pixmap::new(1, 1).unwrap();
-    // Adaptive color: the crosshair shows its inverted colors, measured about ten times a second.
-    let mut inverted = false;
+    // Adaptive colors: the tone they show, measured about ten times a second.
+    let mut tone: Option<render::Tone> = None;
     let mut last_adapt: Option<Instant> = None;
     let mut adapt_capture = Capture::new();
     // Movement spread: the extra gap shown, and the whole pixels last drawn. Display only.
@@ -157,11 +157,11 @@ pub fn run(shared: Arc<Shared>) {
     let anim_start = Instant::now();
     let anim_ms = || anim_start.elapsed().as_millis() as u64;
     let mut anim_drawn: Option<(Instant, config::Crosshair)> = None;
-    let render_cross = |cfg: &Config, inverted: bool, spread: u32, t_ms: u64| {
+    let render_cross = |cfg: &Config, tone: Option<render::Tone>, spread: u32, t_ms: u64| {
         // Scaled first, so the spread stays in screen pixels.
         let mut c = cfg.crosshair().scaled();
-        if inverted {
-            c = c.inverted_colors();
+        if let Some(t) = tone {
+            c = c.with_adaptive(t.fill(), t.outline());
         }
         c.lines.gap += spread;
         // One too big to play holds its first pose, also when the spread redraws it.
@@ -236,8 +236,10 @@ pub fn run(shared: Arc<Shared>) {
             monitor_moved = new.monitor != cfg.monitor;
             cfg = new;
             may_spread = cfg.crosshair().frame_pixels() <= crate::config::MAX_FRAME_PIXELS;
-            inverted &= cfg.crosshair().adaptive_color;
-            cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
+            if !cfg.crosshair().adaptive() {
+                tone = None;
+            }
+            cross = render_cross(&cfg, tone, spread_drawn, anim_ms());
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
             // Dropping the listener ends the capture.
             if cfg.sonar.enabled != listener.is_some() || listener.as_ref().is_some_and(|l| l.device != cfg.sonar.device) {
@@ -306,7 +308,7 @@ pub fn run(shared: Arc<Shared>) {
         spread = glide_toward(spread, target, dt, SPREAD_EASE_MS);
         if spread.round() as u32 != spread_drawn {
             spread_drawn = spread.round() as u32;
-            cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
+            cross = render_cross(&cfg, tone, spread_drawn, anim_ms());
             drawn = None;
             gpu_cross = None;
         }
@@ -317,7 +319,7 @@ pub fn run(shared: Arc<Shared>) {
             let shown = cfg.crosshair().at(t);
             let started = Instant::now();
             if anim_drawn.as_ref().is_none_or(|(_, last)| *last != shown) {
-                cross = render_cross(&cfg, inverted, spread_drawn, t);
+                cross = render_cross(&cfg, tone, spread_drawn, t);
                 drawn = None;
                 gpu_cross = None;
             }
@@ -413,24 +415,23 @@ pub fn run(shared: Arc<Shared>) {
         // Screen capture sees layered windows, so the lens would magnify our own crosshair.
         // Adaptive color measures the background, so the crosshair must not see itself either.
         let c = cfg.crosshair();
-        let exclude = cfg.hide_from_capture || !pipeline.is_empty() || c.adaptive_color;
+        let exclude = cfg.hide_from_capture || !pipeline.is_empty() || c.adaptive();
         if cross_excluded != Some(exclude) {
             cross_win.exclude_from_capture(exclude);
             sonar_win.exclude_from_capture(exclude);
             cross_excluded = Some(exclude);
-        } else if c.adaptive_color && visible && allowed && last_adapt.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
+        } else if c.adaptive() && visible && allowed && last_adapt.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
             last_adapt = Some(Instant::now());
             let side = (2 * c.extent() + 1).clamp(9, 201);
             if let Some(px) = adapt_capture.grab((center.0 + c.offset_x, center.1 + c.offset_y), (side, side)) {
-                let samples = render::luma_samples(px, (side, side), (side / 2, side / 2), 2);
-                let bg = samples.iter().map(|&v| v as f32).sum::<f32>() / samples.len().max(1) as f32 / 255.0;
+                let bg = render::mean_rgb(px);
                 // An inversion lens shows the background inverted; the crosshair sits on top of that.
-                let bg = if pipeline.invert.is_some() { 1.0 - bg } else { bg };
-                let [r, g, b, _] = c.main_color();
-                let want = render::prefer_inverted(inverted, render::luma([r, g, b]) as f32 / 255.0, bg);
-                if want != inverted {
-                    inverted = want;
-                    cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
+                let bg = if pipeline.invert.is_some() { bg.map(|v| 1.0 - v) } else { bg };
+                // One measure for every adaptive part; redrawn only when the tone changes.
+                let want = Some(render::adaptive_tone(tone, bg));
+                if want != tone {
+                    tone = want;
+                    cross = render_cross(&cfg, tone, spread_drawn, anim_ms());
                     drawn = None;
                     gpu_cross = None;
                 }

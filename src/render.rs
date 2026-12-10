@@ -176,6 +176,63 @@ pub fn prefer_inverted(now_inverted: bool, main: f32, bg: f32) -> bool {
     if now_inverted { normal <= inverted + 0.1 } else { inverted > normal + 0.1 }
 }
 
+/// What adaptive colors show over the background, see [`adaptive_tone`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tone {
+    /// Drawn dark, over a bright background.
+    pub dark: bool,
+    /// Hue in degrees, opposite the background's; `None` over a gray background, whose
+    /// hue is noise: the colors are then gray too.
+    pub hue: Option<f32>,
+}
+
+impl Tone {
+    /// An adaptive fill: the hue at full saturation, lightness 0.2 when dark, else 0.8.
+    pub fn fill(&self) -> [u8; 3] {
+        hsl(self.hue, if self.dark { 0.2 } else { 0.8 })
+    }
+
+    /// An adaptive outline: the fill's opposite lightness, so it still frames the fill.
+    pub fn outline(&self) -> [u8; 3] {
+        hsl(self.hue, if self.dark { 0.8 } else { 0.2 })
+    }
+}
+
+/// Full saturation, or gray without a hue; `l` 0..=1.
+fn hsl(hue: Option<f32>, l: f32) -> [u8; 3] {
+    let Some(h) = hue else { return [(l * 255.0).round() as u8; 3] };
+    let a = l.min(1.0 - l);
+    let f = |n: f32| {
+        let k = (n + h / 30.0).rem_euclid(12.0);
+        ((l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0).round() as u8
+    };
+    [f(0.0), f(8.0), f(4.0)]
+}
+
+/// The tone adaptive colors take over a background of average color `bg` (each channel
+/// 0..=1), the tone shown being `now`: the complementary hue with the opposite lightness,
+/// so it stands out. Every choice has a margin, so a background near a boundary does not
+/// flicker and a steady one never redraws: light or dark as [`prefer_inverted`] decides
+/// for a white crosshair; a hue once the background is colorful (saturation above 0.3,
+/// gray again below 0.2), and a new hue only once it moved more than 30 degrees.
+pub fn adaptive_tone(now: Option<Tone>, bg: [f32; 3]) -> Tone {
+    let [r, g, b] = bg;
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    let d = hi - lo;
+    let sat = d / (1.0 - (hi + lo - 1.0).abs()).max(1e-6);
+    let dark = prefer_inverted(now.is_some_and(|t| t.dark), 1.0, 0.299 * r + 0.587 * g + 0.114 * b);
+    let was = now.and_then(|t| t.hue);
+    let hue = (sat > if was.is_some() { 0.2 } else { 0.3 }).then(|| {
+        let h = if hi == r { (g - b) / d } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+        let opposite = (h * 60.0 + 180.0).rem_euclid(360.0);
+        match was {
+            Some(w) if 180.0 - ((opposite - w).abs() - 180.0).abs() <= 30.0 => w,
+            _ => opposite,
+        }
+    });
+    Tone { dark, hue }
+}
+
 /// Animated layers redraw at most this often, about 30 times a second.
 pub const ANIMATION_FRAME: Duration = Duration::from_millis(33);
 
@@ -522,6 +579,16 @@ pub fn luma_samples(cap: &[u8], cap_size: (i32, i32), half: (i32, i32), step: us
         }
     }
     out
+}
+
+/// Average color of a BGRA capture, each channel 0..=1.
+pub fn mean_rgb(cap: &[u8]) -> [f32; 3] {
+    let mut sum = [0u64; 3];
+    for p in cap.as_chunks::<4>().0 {
+        (0..3).for_each(|k| sum[k] += p[2 - k] as u64);
+    }
+    let n = (cap.len() / 4).max(1) as f32 * 255.0;
+    sum.map(|v| v as f32 / n)
 }
 
 /// Colors of the on-screen lens preview, shared with the settings window.
@@ -957,9 +1024,27 @@ mod tests {
         assert!(prefer_inverted(true, white, 0.5), "middle gray: keep the current choice");
         assert!(!prefer_inverted(false, white, 0.5));
         assert!(!prefer_inverted(true, white, 0.2), "dark again: back to white");
-        let c = Crosshair::default().inverted_colors();
-        assert_eq!(c.lines.color[..3], [255, 0, 255], "green lines turn magenta");
-        assert_eq!(c.lines.color[3], Crosshair::default().lines.color[3], "alpha stays");
+    }
+
+    #[test]
+    fn adaptive_colors_take_the_opposite_hue_and_lightness_and_hold_still() {
+        let sky = adaptive_tone(None, [0.5, 0.7, 1.0]);
+        assert!(sky.dark, "bright sky: dark colors");
+        assert!(sky.hue.is_some_and(|h| (h - 36.0).abs() < 1.0), "blue sky: orange, {:?}", sky.hue);
+        let [r, g, b] = sky.fill();
+        assert!(r > g && g > b && luma(sky.fill()) < 80, "dark orange fill: {:?}", sky.fill());
+        assert!(luma(sky.outline()) > 150, "the outline frames it light");
+        assert_eq!(adaptive_tone(Some(sky), [0.52, 0.7, 0.95]), sky, "a slightly different sky changes nothing");
+        let night = adaptive_tone(Some(sky), [0.1, 0.1, 0.12]);
+        assert_eq!(night, Tone { dark: false, hue: None }, "dark gray: light gray, no hue");
+        assert_eq!(night.fill(), [204; 3]);
+        assert!(!adaptive_tone(Some(night), [0.55, 0.5, 0.5]).dark, "middle gray keeps the current choice");
+        let grass = adaptive_tone(Some(night), [0.1, 0.5, 0.1]);
+        assert!(grass.hue.is_some_and(|h| (h - 300.0).abs() < 1.0), "green grass: magenta");
+        let c = Crosshair { lines: crate::config::Lines { adaptive: true, color: [0, 255, 0, 99], ..Default::default() }, ..Crosshair::default() };
+        let shown = c.with_adaptive([1, 2, 3], [4, 5, 6]);
+        assert_eq!(shown.lines.color, [1, 2, 3, 99], "alpha stays");
+        assert_eq!(shown.lines.outline.color, c.lines.outline.color, "a fixed outline keeps its color");
     }
 
     #[test]
