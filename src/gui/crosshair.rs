@@ -17,7 +17,7 @@ const PREVIEW_MIN: f32 = 200.0;
 const PREVIEW_MAX: f32 = 640.0;
 
 impl App {
-    pub(super) fn profiles(&mut self, ui: &mut Ui, cfg: &mut Config) {
+    pub(super) fn profile_sidebar(&mut self, ui: &mut Ui, cfg: &mut Config) {
         ui.label(RichText::new(t("PROFILES", "PROFILE")).family(theme::display_family()).size(theme::SIZE_SECTION).color(theme::TEXT_MUTED));
         ui.add_space(theme::SP_1);
         ui.horizontal(|ui| {
@@ -205,7 +205,7 @@ impl App {
                         ui.horizontal_top(|ui| {
                             ui.vertical(|ui| {
                                 ui.set_width(col);
-                                self.general_editor(ui, c);
+                                profile_editor(ui, c);
                                 lines_editor(ui, c);
                             });
                             ui.add_space(theme::SP_4);
@@ -217,7 +217,7 @@ impl App {
                         });
                     } else {
                         ui.set_max_width(lane);
-                        self.general_editor(ui, c);
+                        profile_editor(ui, c);
                         lines_editor(ui, c);
                         dot_and_ring_editor(ui, c);
                         self.image_editor(ui, c);
@@ -227,49 +227,6 @@ impl App {
             });
             ui.add_space(theme::SP_4);
             ui.vertical(|ui| self.preview(ui, &cfg.profiles[active], preview));
-        });
-    }
-
-    fn general_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
-        card_full(ui, |ui| {
-        ui.label(theme::section_title(t("Profile", "Profil")));
-        theme::form_grid("general").show(ui, |ui| {
-            ui.label(t("Name", "Name"));
-            ui.text_edit_singleline(&mut c.name);
-            ui.end_row();
-            ui.label(t("Game", "Spiel")).on_hover_text(t(
-                "This profile turns on by itself when this program comes to the front.",
-                "Dieses Profil wird automatisch aktiv, wenn dieses Programm in den Vordergrund kommt.",
-            ));
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut c.game).desired_width(150.0).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
-                if theme::icon_only_button(ui, icon::OPEN, t("Pick the game's exe", "Exe des Spiels wählen")).clicked()
-                    && let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
-                    && let Some(name) = path.file_name()
-                {
-                    c.game = name.to_string_lossy().to_lowercase();
-                }
-            });
-            ui.end_row();
-            ui.label(t("Opacity", "Deckkraft"));
-            ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
-            ui.end_row();
-            ui.label(t("Rotation", "Drehung"));
-            ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));
-            ui.end_row();
-            ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t(
-                "Moves the crosshair away from the screen center, in pixels.",
-                "Verschiebt das Crosshair von der Bildschirmmitte, in Pixeln.",
-            ));
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut c.offset_x).range(config::OFFSET));
-                ui.add(egui::DragValue::new(&mut c.offset_y).range(config::OFFSET));
-                if ui.add_enabled_ui(c.offset_x != 0 || c.offset_y != 0, |ui| theme::icon_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
-                    (c.offset_x, c.offset_y) = (0, 0);
-                }
-            });
-            ui.end_row();
-        });
         });
     }
 
@@ -374,5 +331,48 @@ fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl Fn
             ui.add_space(theme::SP_1);
             theme::form_grid(id).show(ui, body);
         }
+    });
+}
+
+fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
+    card_full(ui, |ui| {
+    ui.label(theme::section_title(t("Profile", "Profil")));
+    theme::form_grid("profile").show(ui, |ui| {
+        ui.label(t("Name", "Name"));
+        ui.text_edit_singleline(&mut c.name);
+        ui.end_row();
+        ui.label(t("Game", "Spiel")).on_hover_text(t(
+            "This profile turns on by itself when this program comes to the front.",
+            "Dieses Profil wird automatisch aktiv, wenn dieses Programm in den Vordergrund kommt.",
+        ));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut c.game).desired_width(150.0).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
+            if theme::icon_only_button(ui, icon::OPEN, t("Pick the game's exe", "Exe des Spiels wählen")).clicked()
+                && let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
+                && let Some(name) = path.file_name()
+            {
+                c.game = name.to_string_lossy().to_lowercase();
+            }
+        });
+        ui.end_row();
+        ui.label(t("Opacity", "Deckkraft"));
+        ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
+        ui.end_row();
+        ui.label(t("Rotation", "Drehung"));
+        ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));
+        ui.end_row();
+        ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t(
+            "Moves the crosshair away from the screen center, in pixels.",
+            "Verschiebt das Crosshair von der Bildschirmmitte, in Pixeln.",
+        ));
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut c.offset_x).range(config::OFFSET));
+            ui.add(egui::DragValue::new(&mut c.offset_y).range(config::OFFSET));
+            if ui.add_enabled_ui(c.offset_x != 0 || c.offset_y != 0, |ui| theme::icon_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
+                (c.offset_x, c.offset_y) = (0, 0);
+            }
+        });
+        ui.end_row();
+    });
     });
 }

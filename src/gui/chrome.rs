@@ -27,13 +27,13 @@ impl App {
         }
         // Rendered at the exact pixel size it is shown at: scaling a small mark blurs it.
         let side = (LOGO_SIZE * ctx.pixels_per_point()).round() as u32;
-        if self.icon.as_ref().is_none_or(|(s, _)| *s != side) {
+        if self.logo.as_ref().is_none_or(|(s, _)| *s != side) {
             let img = egui::ColorImage::from_rgba_unmultiplied([side as usize, side as usize], &crate::icon::mark_rgba(side));
-            self.icon = Some((side, ctx.load_texture("app_icon", img, TextureOptions::NEAREST)));
+            self.logo = Some((side, ctx.load_texture("app_icon", img, TextureOptions::NEAREST)));
         }
-        let icon_tex = self.icon.as_ref().unwrap().1.id();
+        let logo = self.logo.as_ref().unwrap().1.id();
         ui.horizontal_centered(|ui| {
-            ui.add(egui::Image::new((icon_tex, vec2(LOGO_SIZE, LOGO_SIZE))));
+            ui.add(egui::Image::new((logo, vec2(LOGO_SIZE, LOGO_SIZE))));
             ui.label(RichText::new("OpenCrosshair").family(theme::display_family()).size(theme::SIZE_APP_NAME));
             ui.add_space(theme::SP_2);
             // Active profile chip: which crosshair is on screen right now.

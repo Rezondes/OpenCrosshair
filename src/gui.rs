@@ -34,7 +34,7 @@ pub struct App {
     /// Text, success, when it was raised.
     toast: Option<(String, bool, Instant)>,
     /// Title bar mark and the pixel side it was rendered at.
-    icon: Option<(u32, TextureHandle)>,
+    logo: Option<(u32, TextureHandle)>,
     center_guides: bool,
     binding: Option<(Bind, Capture)>,
     /// Profile the delete confirmation is open for. Fixed when it opens, so a
@@ -57,7 +57,7 @@ impl App {
             preview_bg: 0,
             import_text: String::new(),
             toast: None,
-            icon: None,
+            logo: None,
             center_guides: true,
             binding: None,
             confirm_delete: None,
@@ -165,7 +165,7 @@ impl eframe::App for App {
             .resizable(false)
             .exact_size(230.0)
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(theme::SP_3 as i8)))
-            .show(ui, |ui| self.profiles(ui, &mut cfg));
+            .show(ui, |ui| self.profile_sidebar(ui, &mut cfg));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: theme::SP_2 as i8, right: theme::SP_4 as i8, top: theme::SP_2 as i8, bottom: 0 }))
             .show(ui, |ui| {
