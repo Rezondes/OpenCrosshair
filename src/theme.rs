@@ -34,6 +34,8 @@ pub const SP_4: f32 = 20.0;
 pub const R_CONTROL: u8 = 6;
 pub const R_WINDOW: u8 = 8;
 pub const R_CARD: u8 = 10;
+/// Fully rounded ends: tab indicator, profile chip.
+pub const R_PILL: u8 = 99;
 pub const SHADOW_CARD: Shadow = Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(115) };
 pub const SHADOW_POPUP: Shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
 

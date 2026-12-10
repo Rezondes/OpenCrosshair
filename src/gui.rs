@@ -563,7 +563,7 @@ impl App {
             ui.label(RichText::new("OpenCrosshair").family(theme::display_family()).size(theme::SIZE_APP_NAME));
             ui.add_space(theme::SP_2);
             // Active profile chip: which crosshair is on screen right now.
-            egui::Frame::new().fill(theme::SURFACE).corner_radius(99).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::R_PILL).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 4.0, theme::ACCENT);
@@ -662,7 +662,7 @@ impl App {
             let x = ctx.animate_value_with_time(Id::unique("tab_indicator_x"), r.left(), theme::ANIM_MED);
             let w = ctx.animate_value_with_time(Id::unique("tab_indicator_w"), r.width(), theme::ANIM_MED);
             let pill = Rect::from_min_size(egui::pos2(x, r.bottom() + 3.0), vec2(w, 3.0));
-            ui.painter().rect_filled(pill, 99, theme::ACCENT);
+            ui.painter().rect_filled(pill, theme::R_PILL, theme::ACCENT);
         }
     }
 
