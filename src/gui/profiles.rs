@@ -18,7 +18,7 @@ impl App {
             if theme::icon_only_button(ui, icon::COPY, t("Duplicate", "Duplizieren")).clicked() {
                 let mut c = cfg.crosshair().clone();
                 c.name.push_str(t(" copy", " Kopie"));
-                c.game.clear();
+                c.games.clear();
                 cfg.insert_profile(cfg.active + 1, c);
             }
             ui.menu_button((theme::icon_text(icon::LIBRARY, theme::ICON_SIZE), RichText::new(t("Template", "Vorlage"))), |ui| {
@@ -51,7 +51,13 @@ impl App {
     fn profile_row(&mut self, ui: &mut Ui, cfg: &Config, i: usize) -> bool {
         let p = &cfg.profiles[i];
         let active = i == cfg.active;
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if p.game.is_empty() { 30.0 } else { 42.0 }), Sense::click());
+        let mut games = p.games.iter().filter(|g| !g.is_empty());
+        let games = match (games.next(), games.count()) {
+            (None, _) => None,
+            (Some(g), 0) => Some(g.clone()),
+            (Some(g), more) => Some(format!("{g} +{more}")),
+        };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if games.is_none() { 30.0 } else { 42.0 }), Sense::click());
         let (fill, _) = if active {
             let tint = theme::mix(theme::BG, theme::ACCENT, 0.16);
             theme::interaction_fill(ui, &resp, tint, tint, false)
@@ -66,12 +72,12 @@ impl App {
         let name = if p.name.trim().is_empty() { t("(unnamed)", "(ohne Namen)").to_string() } else { p.name.clone() };
         let x = rect.left() + theme::SP_3;
         let body = egui::FontId::proportional(theme::SIZE_BODY);
-        if p.game.is_empty() {
-            painter.text(egui::pos2(x, rect.center().y), Align2::LEFT_CENTER, name, body, theme::TEXT);
-        } else {
+        if let Some(games) = games {
             painter.text(egui::pos2(x, rect.top() + 13.0), Align2::LEFT_CENTER, name, body, theme::TEXT);
-            let game = format!("{}  {}", icon::GAME, p.game);
+            let game = format!("{}  {games}", icon::GAME);
             painter.text(egui::pos2(x, rect.top() + 30.0), Align2::LEFT_CENTER, game, egui::FontId::new(theme::SIZE_SMALL, theme::icon_family()), theme::TEXT_MUTED);
+        } else {
+            painter.text(egui::pos2(x, rect.center().y), Align2::LEFT_CENTER, name, body, theme::TEXT);
         }
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }

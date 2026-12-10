@@ -287,19 +287,11 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
         ui.label(t("Name", "Name"));
         ui.text_edit_singleline(&mut c.name);
         ui.end_row();
-        ui.label(t("Game", "Spiel")).on_hover_text(t(
-            "This profile turns on by itself when this program comes to the front.",
-            "Dieses Profil wird automatisch aktiv, wenn dieses Programm in den Vordergrund kommt.",
+        ui.label(t("Games", "Spiele")).on_hover_text(t(
+            "This profile turns on by itself when one of these programs comes to the front.",
+            "Dieses Profil wird automatisch aktiv, wenn eines dieser Programme in den Vordergrund kommt.",
         ));
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut c.game).desired_width(150.0).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
-            if theme::icon_only_button(ui, icon::OPEN, t("Pick the game's exe", "Exe des Spiels wählen")).clicked()
-                && let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
-                && let Some(name) = path.file_name()
-            {
-                c.game = name.to_string_lossy().to_lowercase();
-            }
-        });
+        ui.vertical(|ui| games_editor(ui, &mut c.games));
         ui.end_row();
         ui.label(t("Opacity", "Deckkraft"));
         ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
@@ -317,6 +309,67 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
         ui.end_row();
     });
     });
+}
+
+/// The profile's games: one row per exe to edit or remove, then ways to add one.
+fn games_editor(ui: &mut Ui, games: &mut Vec<String>) {
+    let mut remove = None;
+    for (i, g) in games.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(g).desired_width(150.0).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
+            if theme::icon_only_button(ui, icon::DELETE, t("Remove", "Entfernen")).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        games.remove(i);
+    }
+    if games.len() >= config::MAX_GAMES {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if theme::icon_only_button(ui, icon::ADD, t("Type a name", "Namen eintippen")).clicked() {
+            games.push(String::new());
+        }
+        if theme::icon_button(ui, icon::OPEN, t("Add from file...", "Aus Datei...")).clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
+            && let Some(name) = path.file_name()
+        {
+            add_game(games, name.to_string_lossy().to_lowercase());
+        }
+        ui.menu_button((theme::icon_text(icon::GAME, theme::ICON_SIZE), RichText::new(t("Add running program...", "Laufendes Programm..."))), |ui| {
+            let running = running_programs(ui);
+            if running.is_empty() {
+                ui.label(RichText::new(t("No program with a window found.", "Kein Programm mit Fenster gefunden.")).color(theme::TEXT_MUTED));
+            }
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for name in running {
+                    if ui.button(&name).clicked() {
+                        add_game(games, name);
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn add_game(games: &mut Vec<String>, name: String) {
+    if !games.iter().any(|g| g.eq_ignore_ascii_case(&name)) {
+        games.push(name);
+    }
+}
+
+/// The programs with a window, asked anew at most every two seconds while the menu is open.
+fn running_programs(ui: &Ui) -> Vec<String> {
+    let id = egui::Id::unique("running_programs");
+    let fresh = ui.data(|d| d.get_temp::<(Instant, Vec<String>)>(id)).filter(|(at, _)| at.elapsed() < Duration::from_secs(2));
+    fresh.map(|(_, v)| v).unwrap_or_else(|| {
+        let v = crate::system::window_programs();
+        ui.data_mut(|d| d.insert_temp(id, (Instant::now(), v.clone())));
+        v
+    })
 }
 
 fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {

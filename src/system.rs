@@ -74,12 +74,41 @@ pub fn monitor_bounds(name: &str) -> ((i32, i32), (i32, i32)) {
 
 /// File name of the program owning the foreground window, lowercase (`cs2.exe`).
 pub fn foreground_exe() -> Option<String> {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
-        if pid == 0 {
-            return None;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    exe_name(pid)
+}
+
+/// File names of the other programs with a visible, titled top-level window, lowercase,
+/// sorted, each once.
+pub fn window_programs() -> Vec<String> {
+    unsafe extern "system" fn add(hwnd: HWND, data: LPARAM) -> windows_sys::core::BOOL {
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 && GetWindow(hwnd, GW_OWNER).is_null() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                (*(data as *mut Vec<u32>)).push(pid);
+            }
+            1
         }
+    }
+    let mut pids: Vec<u32> = Vec::new();
+    unsafe { EnumWindows(Some(add), &mut pids as *mut _ as LPARAM) };
+    pids.sort_unstable();
+    pids.dedup();
+    let me = unsafe { GetCurrentProcessId() };
+    let mut names: Vec<String> = pids.into_iter().filter(|&p| p != me).filter_map(exe_name).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// File name of process `pid`'s exe, lowercase.
+fn exe_name(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
             return None;

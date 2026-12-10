@@ -705,8 +705,11 @@ pub struct Crosshair {
     pub dot: Dot,
     pub ring: Ring,
     pub image: ImageLayer,
-    /// Game executable (e.g. `cs2.exe`) that activates this profile. Not shared.
-    pub game: String,
+    /// Game executables (e.g. `cs2.exe`) that activate this profile, at most `MAX_GAMES`;
+    /// empty ones (still being typed) match nothing. Not shared. Older configs and codes
+    /// hold one as `game`.
+    #[serde(alias = "game", deserialize_with = "one_or_many_games")]
+    pub games: Vec<String>,
     /// Older configs and codes: every color followed the background. `sanitize` turns
     /// this into each color's own `adaptive` flag and clears it; never written.
     #[serde(skip_serializing)]
@@ -733,13 +736,37 @@ impl Default for Crosshair {
             dot: Dot::default(),
             ring: Ring::default(),
             image: ImageLayer::default(),
-            game: String::new(),
+            games: Vec::new(),
             adaptive_color: false,
             hide_while_aiming: false,
             spread: Spread::default(),
             lenses: None,
             layers: Vec::new(),
         }
+    }
+}
+
+/// Most games one profile can be bound to.
+pub const MAX_GAMES: usize = 16;
+
+/// `Crosshair::games`: a list, or a single name from before (empty for none).
+fn one_or_many_games<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Games {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Games::deserialize(d)? {
+        Games::One(g) => (!g.is_empty()).then_some(g).into_iter().collect(),
+        Games::Many(v) => v,
+    })
+}
+
+impl Crosshair {
+    /// Whether `exe` (a file name like `cs2.exe`) is one of this profile's games, ignoring case.
+    pub fn has_game(&self, exe: &str) -> bool {
+        self.games.iter().any(|g| !g.is_empty() && g.eq_ignore_ascii_case(exe))
     }
 }
 
@@ -1300,7 +1327,8 @@ fn clamp_key(h: &mut Hotkey) {
 impl Crosshair {
     pub fn sanitize(&mut self) {
         truncate_chars(&mut self.name, 64);
-        truncate_chars(&mut self.game, 260);
+        self.games.truncate(MAX_GAMES);
+        self.games.iter_mut().for_each(|g| truncate_chars(g, 260));
         self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
         self.scale = clamp_to(finite_or(self.scale, 1.0), &SCALE);
@@ -1481,8 +1509,9 @@ impl Crosshair {
     }
 
     /// The crosshair as it leaves this machine: the game binding and the lens look are personal.
+    /// Also applied to whatever comes in.
     pub fn shareable(&self) -> Crosshair {
-        Crosshair { game: String::new(), lenses: None, ..self.clone() }
+        Crosshair { games: Vec::new(), lenses: None, ..self.clone() }
     }
 
     pub fn to_share_code(&self) -> String {
@@ -1506,9 +1535,8 @@ impl Crosshair {
             None if code.starts_with('{') => code.as_bytes().to_vec(),
             None => return Err(format!("{} {SHARE_PREFIX}, CSGO- {} CS", t("The code must start with", "Der Code muss beginnen mit"), t("or", "oder"))),
         };
-        let mut c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("{} {e}", t("Invalid crosshair:", "Ungültiges Crosshair:")))?;
-        c.game.clear();
-        c.lenses = None;
+        let c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("{} {e}", t("Invalid crosshair:", "Ungültiges Crosshair:")))?;
+        let mut c = c.shareable();
         c.sanitize();
         Ok(c)
     }
@@ -1782,9 +1810,9 @@ mod tests {
         c.name = "Test".into();
         c.lines.length = 42;
         c.ring.enabled = true;
-        c.game = "secret.exe".into();
+        c.games = vec!["secret.exe".into()];
         let back = Crosshair::from_share_code(&c.to_share_code()).unwrap();
-        assert_eq!(back, Crosshair { game: String::new(), ..c }, "game binding is not shared");
+        assert_eq!(back, Crosshair { games: Vec::new(), ..c }, "game binding is not shared");
 
         // Hostile values get clamped, garbage is rejected.
         let evil = r#"{"lines":{"length":4000000000,"thickness":0},"opacity":7.0,"image":{"png":"bm90IGEgcG5n"}}"#;
@@ -2095,8 +2123,22 @@ mod tests {
 
     #[test]
     fn shareable_drops_only_the_personal_parts() {
-        let c = Crosshair { name: "Mine".into(), game: "cs2.exe".into(), lenses: Some(LensLook::default()), ..Crosshair::default() };
-        assert_eq!(c.shareable(), Crosshair { game: String::new(), lenses: None, ..c.clone() });
+        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], lenses: Some(LensLook::default()), ..Crosshair::default() };
+        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), lenses: None, ..c.clone() });
+    }
+
+    #[test]
+    fn a_single_game_from_before_loads_as_a_list() {
+        let cfg = Config::parse(br#"{"profiles":[{"name":"A","game":""},{"name":"B","game":"cs2.exe"},{"name":"C","games":["a.exe","b.exe"]}]}"#).unwrap();
+        let games: Vec<_> = cfg.profiles.iter().map(|p| p.games.clone()).collect();
+        assert_eq!(games, [vec![], vec!["cs2.exe".to_string()], vec!["a.exe".into(), "b.exe".into()]]);
+        assert!(cfg.profiles[2].has_game("B.EXE") && !cfg.profiles[0].has_game(""));
+        // An old share code carries `"game": ""` (or a name, from a hand-made one): none comes in.
+        let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","game":"x.exe"}"#));
+        assert!(Crosshair::from_share_code(&old).unwrap().games.is_empty());
+        let mut many = Crosshair { games: vec!["y".repeat(300); 20], ..Crosshair::default() };
+        many.sanitize();
+        assert_eq!((many.games.len(), many.games[0].len()), (MAX_GAMES, 260));
     }
 
     #[test]

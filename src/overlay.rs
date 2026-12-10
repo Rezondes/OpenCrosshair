@@ -167,7 +167,7 @@ impl GameReturn {
 
 /// Follows the program in front (see [`GameReturn`]). Returns whether it is a bound game.
 fn follow_game(st: &mut State, back: &mut GameReturn, exe: Option<&str>, changed: bool, ours: bool) -> bool {
-    let hit = exe.and_then(|exe| st.cfg.profiles.iter().position(|p| !p.game.is_empty() && p.game.eq_ignore_ascii_case(exe)));
+    let hit = exe.and_then(|exe| st.cfg.profiles.iter().position(|p| p.has_game(exe)));
     let to = back.step(st.cfg.active, hit, changed, ours || exe.is_none(), st.cfg.after_game);
     // A profile deleted meanwhile is skipped.
     if let Some(i) = to.filter(|&i| i < st.cfg.profiles.len()) {
@@ -730,7 +730,7 @@ mod tests {
     #[test]
     fn game_profile_follows_focus_but_manual_switch_sticks() {
         let mut cfg = Config::default();
-        cfg.profiles.push(Crosshair { name: "CS".into(), game: "cs2.exe".into(), ..Crosshair::default() });
+        cfg.profiles.push(Crosshair { name: "CS".into(), games: vec!["cs2.exe".into()], ..Crosshair::default() });
         let shared = Shared::new(cfg);
         let mut st = shared.lock();
         let mut back = GameReturn::default();
