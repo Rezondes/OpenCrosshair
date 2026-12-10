@@ -2,6 +2,7 @@
 //! Output is tiny-skia's premultiplied RGBA.
 
 use crate::config::{ColorGrade, ColorVision, Crosshair, DotShape, Layer, Lens, LensShape, Outline, Rgba, Shape, Sonar};
+use std::time::Duration;
 use tiny_skia::{ColorU8, FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 fn paint(c: Rgba) -> Paint<'static> {
@@ -175,11 +176,29 @@ pub fn prefer_inverted(now_inverted: bool, main: f32, bg: f32) -> bool {
     if now_inverted { normal <= inverted + 0.1 } else { inverted > normal + 0.1 }
 }
 
+/// Animated layers redraw at most this often, about 30 times a second.
+pub const ANIMATION_FRAME: Duration = Duration::from_millis(33);
+
+/// The wait before the next animation frame after one that took `cost` to draw. A slow
+/// frame (a huge crosshair: up to about 0.4 s) waits four times its cost, so animation
+/// takes at most about a fifth of the thread drawing it: the overlay thread also polls
+/// the hotkeys, the settings window must stay responsive.
+pub fn animation_gap(cost: Duration) -> Duration {
+    ANIMATION_FRAME.max(cost * 4)
+}
+
 /// Square pixmap of odd side `2 * extent + 1` of `c` at its scale; the screen center
-/// maps to its middle pixel.
+/// maps to its middle pixel. Animated layers show their pose at the loop start.
 pub fn crosshair(c: &Crosshair) -> Pixmap {
+    crosshair_at(c, 0)
+}
+
+/// [`crosshair`] `t_ms` into its layer animations. The side covers every pose, so it
+/// stays the same while the layers move.
+pub fn crosshair_at(c: &Crosshair, t_ms: u64) -> Pixmap {
     let c = &c.scaled();
     let ext = c.extent();
+    let c = &c.at(t_ms);
     let side = (2 * ext + 1) as u32;
     let mut pm = Pixmap::new(side, side).expect("extent is clamped");
     let (cx, cy) = (ext + c.offset_x, ext + c.offset_y);
@@ -730,6 +749,29 @@ mod tests {
         let m = pm.width() as i32 / 2;
         assert_eq!([px(&pm, m - 1, m), px(&pm, m, m), px(&pm, m + 1, m)], [red, [128, 128, 128, 128], blue]);
         assert_eq!((px(&pm, m - 2, m)[3], px(&pm, m + 2, m)[3], px(&pm, m, m - 1)[3]), (0, 0, 0));
+    }
+
+    #[test]
+    fn slow_animation_frames_wait_longer() {
+        assert_eq!(animation_gap(Duration::from_millis(1)), ANIMATION_FRAME, "at most about 30 a second");
+        assert_eq!(animation_gap(Duration::from_millis(100)), Duration::from_millis(400));
+    }
+
+    #[test]
+    fn an_animated_layer_moves_inside_a_fixed_size() {
+        use crate::config::{Animation, Keyframe, Layer};
+        let off = Outline { enabled: false, ..Outline::default() };
+        let key = |at_ms, offset_x| Keyframe { at_ms, offset_x, ..Keyframe::default() };
+        let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0), key(500, 40)] };
+        let dot = Layer { shape: Shape::Rect { width: 1, height: 1 }, color: [255, 0, 0, 255], outline: off, animation: Some(animation), ..Layer::default() };
+        let c = Crosshair { scale: 2.0, ..only(vec![dot]) };
+        let (start, half) = (crosshair_at(&c, 0), crosshair_at(&c, 250));
+        assert_eq!(start.width(), half.width(), "same size in every pose");
+        let m = start.width() as i32 / 2;
+        assert!(px(&start, m, m)[3] > 0 && px(&start, m + 40, m)[3] == 0, "at the center at the start");
+        // Half way to 40 px, at 2x: 40 px right.
+        assert!(px(&half, m + 40, m)[3] > 0 && px(&half, m, m)[3] == 0);
+        assert!(crosshair_at(&c, 500).width() as i32 / 2 >= 80 + 2, "the farthest pose fits");
     }
 
     const SCREEN: (i32, i32) = (1280, 720);

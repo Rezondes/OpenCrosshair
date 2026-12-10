@@ -31,7 +31,10 @@ enum Tab {
 pub struct App {
     shared: Arc<Shared>,
     tab: Tab,
-    preview: Option<(Crosshair, TextureHandle)>,
+    /// The preview texture, the crosshair it shows and at which animation time.
+    preview: Option<(Crosshair, u64, TextureHandle)>,
+    /// When the preview may draw its next animation frame.
+    preview_due: Option<Instant>,
     preview_bg: usize,
     import_text: String,
     /// Text, success, when it was raised.
@@ -48,6 +51,12 @@ pub struct App {
     layer: usize,
     /// Pixel art brush color.
     paint: crate::config::Rgba,
+    /// Keyframe selected in the animation card; may point past the list.
+    keyframe: usize,
+    /// Preview time of the layer animations: `anim_at` ms, plus the time since
+    /// `anim_since` while playing.
+    anim_at: u64,
+    anim_since: Option<Instant>,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
 }
@@ -61,6 +70,7 @@ impl App {
             shared,
             tab: Tab::Crosshair,
             preview: None,
+            preview_due: None,
             preview_bg: 0,
             import_text: String::new(),
             toast: None,
@@ -71,6 +81,9 @@ impl App {
             autostart: None,
             layer: 0,
             paint: [255, 255, 255, 255],
+            keyframe: 0,
+            anim_at: 0,
+            anim_since: Some(Instant::now()),
             start_hidden,
         }
     }
@@ -80,6 +93,22 @@ impl App {
         let hwnd = self.shared.settings_hwnd.load(Ordering::Relaxed);
         if hwnd != 0 {
             unsafe { ShowWindow(hwnd as _, SW_HIDE) };
+        }
+    }
+
+    fn anim_ms(&self) -> u64 {
+        self.anim_at + self.anim_since.map_or(0, |s| s.elapsed().as_millis() as u64)
+    }
+
+    /// Stops the preview animation at `ms`.
+    fn seek(&mut self, ms: u64) {
+        (self.anim_at, self.anim_since) = (ms, None);
+    }
+
+    fn play_or_pause(&mut self) {
+        match self.anim_since.take() {
+            Some(since) => self.anim_at += since.elapsed().as_millis() as u64,
+            None => self.anim_since = Some(Instant::now()),
         }
     }
 

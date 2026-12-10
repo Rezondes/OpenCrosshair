@@ -148,14 +148,18 @@ pub fn run(shared: Arc<Shared>) {
     // Movement spread: the extra gap shown, and the whole pixels last drawn. Display only.
     let mut spread = 0.0;
     let mut spread_drawn = 0;
-    let render_cross = |cfg: &Config, inverted: bool, spread: u32| {
+    // Layer animations play from here; when the next frame is due, and the pose last drawn. Display only.
+    let anim_start = Instant::now();
+    let anim_ms = || anim_start.elapsed().as_millis() as u64;
+    let mut anim_drawn: Option<(Instant, config::Crosshair)> = None;
+    let render_cross = |cfg: &Config, inverted: bool, spread: u32, t_ms: u64| {
         // Scaled first, so the spread stays in screen pixels.
         let mut c = cfg.crosshair().scaled();
         if inverted {
             c = c.inverted_colors();
         }
         c.lines.gap += spread;
-        render::crosshair(&c)
+        render::crosshair_at(&c, t_ms)
     };
     let mut cfg = Config::default();
     let mut drawn: Option<(u64, (i32, i32))> = None;
@@ -219,7 +223,7 @@ pub fn run(shared: Arc<Shared>) {
             monitor_moved = new.monitor != cfg.monitor;
             cfg = new;
             inverted &= cfg.crosshair().adaptive_color;
-            cross = render_cross(&cfg, inverted, spread_drawn);
+            cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
             // Dropping the listener ends the capture.
             if cfg.sonar.enabled != listener.is_some() {
@@ -280,9 +284,22 @@ pub fn run(shared: Arc<Shared>) {
         spread = glide_toward(spread, cfg.crosshair().spread.target(input::moving(), input::firing()), dt, SPREAD_EASE_MS);
         if spread.round() as u32 != spread_drawn {
             spread_drawn = spread.round() as u32;
-            cross = render_cross(&cfg, inverted, spread_drawn);
+            cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
             drawn = None;
             gpu_cross = None;
+        }
+        // Animated layers: while one shows, redrawn at the pace of `animation_gap` and only
+        // when a pose changed, the zoom lens texture with it. Otherwise the loop stays idle.
+        if visible && allowed && cfg.crosshair().animated() && anim_drawn.as_ref().is_none_or(|(due, _)| Instant::now() >= *due) {
+            let t = anim_ms();
+            let shown = cfg.crosshair().at(t);
+            let started = Instant::now();
+            if anim_drawn.as_ref().is_none_or(|(_, last)| *last != shown) {
+                cross = render_cross(&cfg, inverted, spread_drawn, t);
+                drawn = None;
+                gpu_cross = None;
+            }
+            anim_drawn = Some((Instant::now() + render::animation_gap(started.elapsed()), shown));
         }
         fade = fade_toward(fade, !on.is_empty(), dt, cfg.lens_fade_ms);
         if !on.is_empty() {
@@ -369,7 +386,7 @@ pub fn run(shared: Arc<Shared>) {
                 let want = render::prefer_inverted(inverted, render::luma([r, g, b]) as f32 / 255.0, bg);
                 if want != inverted {
                     inverted = want;
-                    cross = render_cross(&cfg, inverted, spread_drawn);
+                    cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
                     drawn = None;
                     gpu_cross = None;
                 }

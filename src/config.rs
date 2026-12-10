@@ -57,9 +57,9 @@ pub const SONAR_RADIUS: RangeInclusive<u32> = 20..=300;
 pub const SONAR_SIZE: RangeInclusive<u32> = 2..=30;
 /// Layers per crosshair, kept small: each one is drawn on its own.
 pub const MAX_LAYERS: usize = 16;
-/// Layer sizes are smaller than the lines', so a layer at every limit stays inside
-/// `MAX_SCALED_REACH` without the scale cap: a cross reaches 100 + 100 + 50 + 50,
-/// plus 150 offset.
+/// Layer sizes are smaller than the lines', so a layer at every limit, animated too,
+/// stays inside `MAX_SCALED_REACH` without the scale cap: a cross reaches
+/// 100 + 100 + 50 + 50, times keyframe scale 2, plus 150 + 150 offset.
 /// Cross length and gap, circle radius.
 pub const LAYER_SIZE: RangeInclusive<u32> = 0..=100;
 /// Rectangle width and height.
@@ -68,6 +68,12 @@ pub const LAYER_OFFSET: RangeInclusive<i32> = -150..=150;
 /// Pixel art cells per side, and screen pixels per cell.
 pub const GRID_SIDE: RangeInclusive<u32> = 1..=32;
 pub const PIXEL_SIZE: RangeInclusive<u32> = 1..=8;
+pub const MAX_KEYFRAMES: usize = 16;
+pub const LOOP_MS: RangeInclusive<u32> = 100..=10_000;
+/// Added to the layer's offset and rotation, times its sizes.
+pub const KEY_OFFSET: RangeInclusive<i32> = -150..=150;
+pub const KEY_ROTATION: RangeInclusive<f32> = -720.0..=720.0;
+pub const KEY_SCALE: RangeInclusive<f32> = 0.1..=2.0;
 
 fn finite_or(v: f32, d: f32) -> f32 {
     if v.is_finite() { v } else { d }
@@ -365,6 +371,95 @@ impl Shape {
     }
 }
 
+/// A layer's pose at one moment of its animation, on top of the layer's own values.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Keyframe {
+    /// From the loop start, at most the loop length.
+    pub at_ms: u32,
+    /// Added to the layer's offset, in pixels at scale 1.
+    pub offset_x: i32,
+    pub offset_y: i32,
+    /// Added to the layer's rotation, in degrees; 360 is a whole turn, not none.
+    pub rotation: f32,
+    /// Times the layer's sizes.
+    pub scale: f32,
+    /// Times the layer's opacity.
+    pub opacity: f32,
+}
+
+impl Default for Keyframe {
+    /// The layer as it is.
+    fn default() -> Self {
+        Self { at_ms: 0, offset_x: 0, offset_y: 0, rotation: 0.0, scale: 1.0, opacity: 1.0 }
+    }
+}
+
+/// Keyframes of one layer, played in a loop wherever the layer shows. Only the shown
+/// layer moves; the stored layer keeps its own values.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Animation {
+    /// The time starts over after this.
+    pub length_ms: u32,
+    /// Eases in and out of every keyframe instead of moving at a constant speed.
+    pub ease: bool,
+    /// In any order, so editing a time never moves the selection.
+    pub keyframes: Vec<Keyframe>,
+}
+
+impl Default for Animation {
+    /// A gentle pulse, so turning it on shows at once that it plays.
+    fn default() -> Self {
+        Self { length_ms: 1000, ease: true, keyframes: vec![Keyframe::default(), Keyframe { at_ms: 500, scale: 1.5, ..Keyframe::default() }] }
+    }
+}
+
+impl Animation {
+    /// The pose `t_ms` into the animation, looped: between the keyframes around that
+    /// time, from the last one back to the first across the loop end, so a loop has no
+    /// jump. One keyframe holds still; none is the layer as it is. `at_ms` is the time
+    /// within the loop.
+    pub fn pose(&self, t_ms: u64) -> Keyframe {
+        let len = self.length_ms.max(1) as u64;
+        let t = t_ms % len;
+        let k = &self.keyframes;
+        let (Some(first), Some(last)) = (k.iter().min_by_key(|f| f.at_ms), k.iter().max_by_key(|f| f.at_ms)) else {
+            return Keyframe { at_ms: t as u32, ..Keyframe::default() };
+        };
+        let before = k.iter().filter(|f| f.at_ms as u64 <= t).max_by_key(|f| f.at_ms);
+        let after = k.iter().filter(|f| f.at_ms as u64 > t).min_by_key(|f| f.at_ms);
+        let (len, t) = (len as f32, t as f32);
+        let (a, a_at) = before.map_or((last, last.at_ms as f32 - len), |f| (f, f.at_ms as f32));
+        let (b, b_at) = after.map_or((first, first.at_ms as f32 + len), |f| (f, f.at_ms as f32));
+        let f = if b_at > a_at { (t - a_at) / (b_at - a_at) } else { 0.0 };
+        let f = if self.ease { f * f * (3.0 - 2.0 * f) } else { f };
+        let mix = |x: f32, y: f32| x + (y - x) * f;
+        Keyframe {
+            at_ms: t as u32,
+            offset_x: mix(a.offset_x as f32, b.offset_x as f32).round() as i32,
+            offset_y: mix(a.offset_y as f32, b.offset_y as f32).round() as i32,
+            rotation: mix(a.rotation, b.rotation),
+            scale: mix(a.scale, b.scale),
+            opacity: mix(a.opacity, b.opacity),
+        }
+    }
+
+    fn sanitize(&mut self) {
+        self.length_ms = clamp_to(self.length_ms, &LOOP_MS);
+        self.keyframes.truncate(MAX_KEYFRAMES);
+        for k in &mut self.keyframes {
+            k.at_ms = k.at_ms.min(self.length_ms);
+            k.offset_x = clamp_to(k.offset_x, &KEY_OFFSET);
+            k.offset_y = clamp_to(k.offset_y, &KEY_OFFSET);
+            // Clamped, not wrapped: a 0 to 360 keyframe pair is a whole turn.
+            k.rotation = clamp_to(finite_or(k.rotation, 0.0), &KEY_ROTATION);
+            k.scale = clamp_to(finite_or(k.scale, 1.0), &KEY_SCALE);
+            k.opacity = finite_or(k.opacity, 1.0).clamp(0.0, 1.0);
+        }
+    }
+}
+
 /// An extra shape drawn over the lines, dot, ring and image; later layers lie on top.
 /// Every layer is drawn on its own, then laid on with its opacity.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -383,6 +478,7 @@ pub struct Layer {
     /// Degrees clockwise around the layer's own center, on top of the crosshair's.
     pub rotation: f32,
     pub opacity: f32,
+    pub animation: Option<Animation>,
 }
 
 impl Default for Layer {
@@ -397,6 +493,7 @@ impl Default for Layer {
             offset_y: 0,
             rotation: 0.0,
             opacity: 1.0,
+            animation: None,
         }
     }
 }
@@ -424,9 +521,34 @@ impl Layer {
         }
     }
 
-    /// Distance from the crosshair center to the layer's farthest pixel at scale 1, unturned.
+    /// Distance from the crosshair center to the layer's farthest pixel at scale 1,
+    /// unturned, in any pose: every pose lies between two keyframes, so the largest
+    /// keyframe covers it, and the pixmap keeps its size while the layer moves.
     fn reach(&self) -> u32 {
-        self.offset_x.unsigned_abs().max(self.offset_y.unsigned_abs()) + self.shape_reach()
+        let keys = self.animation.iter().flat_map(|a| &a.keyframes);
+        std::iter::once(&Keyframe::default())
+            .chain(keys)
+            .map(|k| {
+                let (x, y) = (self.offset_x + k.offset_x, self.offset_y + k.offset_y);
+                x.unsigned_abs().max(y.unsigned_abs()) + self.shape_reach_at(k.scale)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `shape_reach` with the sizes times `s`, rounded as `scale_sizes` rounds them.
+    fn shape_reach_at(&self, s: f32) -> u32 {
+        if s == 1.0 {
+            return self.shape_reach();
+        }
+        // Without the pixel art cells: only the sizes count, and this runs per keyframe.
+        let shape = match &self.shape {
+            Shape::Pixels(a) => Shape::Pixels(PixelArt { cells: String::new(), ..*a }),
+            other => other.clone(),
+        };
+        let mut l = Layer { shape, outline: self.outline, ..Layer::default() };
+        l.scale_sizes(s);
+        l.shape_reach()
     }
 
     /// Every size times `s` in whole pixels; sizes that must not be 0 stay at least 1.
@@ -482,6 +604,9 @@ impl Layer {
                 let cells = a.rgba();
                 a.set_rgba(&cells);
             }
+        }
+        if let Some(a) = &mut self.animation {
+            a.sanitize();
         }
     }
 }
@@ -1003,10 +1128,36 @@ impl Crosshair {
             px(&mut o.thickness, 1);
         }
         c.image.scale *= s;
+        let shift = |v: &mut i32| *v = (*v as f32 * s).round() as i32;
         for l in &mut c.layers {
             l.scale_sizes(s);
-            l.offset_x = (l.offset_x as f32 * s).round() as i32;
-            l.offset_y = (l.offset_y as f32 * s).round() as i32;
+            shift(&mut l.offset_x);
+            shift(&mut l.offset_y);
+            for k in l.animation.iter_mut().flat_map(|a| &mut a.keyframes) {
+                shift(&mut k.offset_x);
+                shift(&mut k.offset_y);
+            }
+        }
+        c
+    }
+
+    /// Whether a shown layer moves: one with at least two keyframes.
+    pub fn animated(&self) -> bool {
+        self.layers.iter().any(|l| l.visible && l.animation.as_ref().is_some_and(|a| a.keyframes.len() > 1))
+    }
+
+    /// The crosshair as shown `t_ms` into its layer animations, the animations resolved.
+    /// Display only: never store it.
+    pub fn at(&self, t_ms: u64) -> Crosshair {
+        let mut c = self.clone();
+        for l in &mut c.layers {
+            let Some(a) = l.animation.take() else { continue };
+            let p = a.pose(t_ms);
+            l.offset_x += p.offset_x;
+            l.offset_y += p.offset_y;
+            l.rotation += p.rotation;
+            l.opacity *= p.opacity;
+            l.scale_sizes(p.scale);
         }
         c
     }
@@ -1391,6 +1542,9 @@ mod tests {
             at(Shape::Rect { width: *RECT_SIDE.end(), height: *RECT_SIDE.start() }),
             at(Shape::Pixels(PixelArt { width: *GRID_SIDE.end(), height: *GRID_SIDE.start(), pixel: *PIXEL_SIZE.end(), cells: STANDARD.encode([7u8; 32 * 4]) })),
         ];
+        let k = |at_ms, offset_x, offset_y, rotation, scale| Keyframe { at_ms, offset_x, offset_y, rotation, scale, opacity: 1.0 };
+        let keys = vec![k(0, *KEY_OFFSET.start(), *KEY_OFFSET.end(), *KEY_ROTATION.start(), *KEY_SCALE.start()), k(*LOOP_MS.end(), *KEY_OFFSET.end(), 0, *KEY_ROTATION.end(), *KEY_SCALE.end())];
+        c.layers[0].animation = Some(Animation { length_ms: *LOOP_MS.end(), ease: true, keyframes: keys });
         let before = c.clone();
         c.sanitize();
         assert_eq!(c, before);
@@ -1420,7 +1574,7 @@ mod tests {
     fn layers_are_shared() {
         let c = Crosshair {
             layers: vec![
-                Layer { name: "Ring".into(), shape: Shape::Ring { radius: 20, thickness: 2 }, offset_x: -7, rotation: 30.0, opacity: 0.5, ..Layer::default() },
+                Layer { name: "Ring".into(), shape: Shape::Ring { radius: 20, thickness: 2 }, offset_x: -7, rotation: 30.0, opacity: 0.5, animation: Some(Animation::default()), ..Layer::default() },
                 Layer { visible: false, shape: Shape::Rect { width: 9, height: 3 }, color: [255, 0, 0, 128], ..Layer::default() },
             ],
             ..Crosshair::default()
@@ -1440,9 +1594,15 @@ mod tests {
             opacity: 9.0,
             ..Layer::default()
         };
+        let wild = Keyframe { at_ms: u32::MAX, offset_x: i32::MAX, offset_y: i32::MIN, rotation: f32::INFINITY, scale: 1e9, opacity: -3.0 };
+        let huge = Layer { animation: Some(Animation { length_ms: 0, ease: true, keyframes: vec![wild; 40] }), ..huge };
         let mut c = Crosshair { scale: *SCALE.end(), layers: vec![huge; 40], ..Crosshair::default() };
         c.sanitize();
         assert_eq!(c.layers.len(), MAX_LAYERS);
+        let a = c.layers[0].animation.as_ref().unwrap();
+        assert_eq!((a.length_ms, a.keyframes.len()), (*LOOP_MS.start(), MAX_KEYFRAMES));
+        let k = Keyframe { at_ms: *LOOP_MS.start(), offset_x: *KEY_OFFSET.end(), offset_y: *KEY_OFFSET.start(), rotation: 0.0, scale: *KEY_SCALE.end(), opacity: 0.0 };
+        assert_eq!(a.keyframes[0], k);
         let l = &c.layers[0];
         assert_eq!(l.shape, Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() });
         assert_eq!((l.offset_x, l.offset_y, l.rotation, l.opacity), (*LAYER_OFFSET.start(), *LAYER_OFFSET.end(), 0.0, 1.0));
@@ -1466,6 +1626,47 @@ mod tests {
         assert_eq!(art.rgba(), [[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0], [0; 12]].concat(), "kept from the top left");
         art.resize(1, 1);
         assert_eq!(art.rgba(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn an_animation_moves_between_keyframes_and_loops_without_a_jump() {
+        let key = |at_ms, offset_x, scale| Keyframe { at_ms, offset_x, scale, ..Keyframe::default() };
+        // Out of order on purpose: the order in the list does not count.
+        let a = Animation { length_ms: 1000, ease: false, keyframes: vec![key(500, 10, 2.0), key(0, 0, 1.0)] };
+        assert_eq!(a.pose(0), key(0, 0, 1.0), "on a keyframe: exactly it");
+        assert_eq!(a.pose(500), key(500, 10, 2.0));
+        assert_eq!(a.pose(250), key(250, 5, 1.5), "half way");
+        assert_eq!(a.pose(750), key(750, 5, 1.5), "after the last keyframe back toward the first");
+        assert_eq!(a.pose(1000), a.pose(0), "the loop starts over");
+        assert_eq!(a.pose(3250), a.pose(250));
+        // Not starting at 0: before the first keyframe it comes from the last.
+        let late = Animation { keyframes: vec![key(200, 0, 1.0), key(600, 8, 1.0)], ..a.clone() };
+        // From 8 at 600 to 0 at 1200 (the 200 of the next loop): time 0 is 1000, 400 of 600 ms on.
+        assert_eq!(late.pose(0).offset_x, 3);
+        let eased = Animation { ease: true, ..a.clone() };
+        assert_eq!(eased.pose(250).offset_x, 5, "ease meets linear half way");
+        assert!(eased.pose(100).scale < a.pose(100).scale, "and is slower near a keyframe");
+        let one = Animation { keyframes: vec![key(300, 7, 0.5)], ..a.clone() };
+        assert_eq!((one.pose(0).offset_x, one.pose(900).scale), (7, 0.5), "one keyframe holds still");
+        let none = Animation { keyframes: vec![], ..a };
+        assert_eq!(none.pose(400), Keyframe { at_ms: 400, ..Keyframe::default() }, "no keyframe: the layer as it is");
+    }
+
+    #[test]
+    fn a_shown_pose_changes_only_the_copy() {
+        let key = |at_ms, offset_x, rotation, scale, opacity| Keyframe { at_ms, offset_x, offset_y: 0, rotation, scale, opacity };
+        let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0, 0.0, 1.0, 1.0), key(500, 20, 90.0, 2.0, 0.5)] };
+        let moving = Layer { shape: Shape::Rect { width: 4, height: 2 }, offset_x: 3, rotation: 10.0, opacity: 0.8, animation: Some(animation), ..Layer::default() };
+        let still = Layer { shape: Shape::Dot { size: 3 }, ..Layer::default() };
+        let c = Crosshair { layers: vec![moving, still.clone()], ..Crosshair::default() };
+        assert!(c.animated());
+        let shown = c.at(500);
+        let l = &shown.layers[0];
+        assert_eq!((l.offset_x, l.rotation, l.opacity, &l.shape), (23, 100.0, 0.4, &Shape::Rect { width: 8, height: 4 }));
+        assert!(l.animation.is_none() && shown.layers[1] == still && !shown.animated());
+        assert_eq!(c.layers[0].offset_x, 3, "the stored layer keeps its values");
+        let hidden = Crosshair { layers: vec![Layer { visible: false, ..c.layers[0].clone() }], ..c.clone() };
+        assert!(!hidden.animated(), "a hidden layer does not redraw anything");
     }
 
     #[test]

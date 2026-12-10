@@ -67,12 +67,12 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 
 - `ANIM_FAST` 120 ms for hover fades; `ANIM_MED` 220 ms for the tab indicator slide and the toast.
 - Easing: cubic-out for the toast (fade plus a 12 px rise); egui's default for hover fades and the indicator slide; nothing bounces.
-- Motion explains a change of place or state; no ambient animation.
+- Motion explains a change of place or state; no ambient animation. The one exception is the user's own content: animated layers play in the preview (at most 30 frames a second) until paused.
 
 ## Layout
 
 - Sidebar 230 px, fixed. Window minimum 860 x 560.
-- Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits. The layer cards come last in the editor (second column when split): the layer list, then the selected layer's card, then for pixel art the pixel art card.
+- Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits. The layer cards come last in the editor (second column when split): the layer list, then the selected layer's card, then for pixel art the pixel art card, then the animation card.
 - Lens page: the per-profile switch, the fade slider and the smooth zoom switch on top, then two rows of two cards (zoom and inversion; filter lens and filter look) side by side from 860 px of content width, stacked below that; each at most 520 px wide. The filter look card shows presets, color vision aid, hue highlight and motion highlight (with a `DANGER` warning while it is on); the sliders sit in a collapsed "Fine tuning" section.
 - Hotkeys, Share, General: content at most 760 px wide; longer lines are harder to scan.
 - General page: the settings card, then the sonar card with its switch in the title row; while it is on, a `DANGER` warning and its sliders show below.
@@ -91,6 +91,8 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 - **Card**: `SURFACE`, `R_CARD`, `SHADOW_CARD`, 12 px inner margin, a semibold title row with an optional switch.
 - **Layer list**: a card titled "Layers" with "Add layer" (menu of kinds) at the right of the title. Rows of 30 px, topmost layer first, like a stack: a checkbox (shown), the name (`TEXT_MUTED` while hidden) and the kind in small `TEXT_MUTED` at the right. Rows rest on `SURFACE`, hover to `RAISED`; the selected row is `ACCENT` 16 % over `SURFACE` with the 3 px bar. Below: move up, move down and duplicate as icon buttons; "Delete layer" as a quiet `DANGER` button at the far right, apart from the rest.
 - **Pixel art card**: title row with the paint color and a quiet `DANGER` "Clear" at the right; a hint line; then the grid, cells as wide as the card allows (4 to 20 px), clear cells as a `RAISED` / `LINE` checkerboard, the crosshair cursor over it. Left button paints, right button erases, both by dragging.
+- **Animation card**: without an animation, a hint and "Animate" (starts a gentle pulse, so it visibly plays). With one: "Remove" as a quiet `DANGER` button in the title row; play / pause (icon only) left of the keyframe strip and the time at its right in `TEXT_MUTED`; loop length and ease; "Add keyframe" (at the time shown); then the selected keyframe's values with "Delete keyframe" (quiet `DANGER`) at the right of its heading.
+- **Keyframe strip**: 28 px high, a 4 px `CONTROL` rail, a 12 px diamond per keyframe (`TEXT_MUTED`, the selected one `ACCENT`) and a 2 px `TEXT` line at the current time. Pressing or dragging scrubs and pauses; pressing within 7 px of a diamond picks that keyframe and jumps to its time.
 - **Preview**: the signature element. A card with the crosshair at 4x on a chosen backdrop, with faint centre guides (on by default) through the true centre, so centring is visible at a glance.
 
 ## Voice

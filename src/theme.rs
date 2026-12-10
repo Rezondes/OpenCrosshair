@@ -85,6 +85,8 @@ pub mod icon {
     pub const FOLDER: char = '\u{E8B7}';
     pub const UP: char = '\u{E74A}';
     pub const DOWN: char = '\u{E74B}';
+    pub const PLAY: char = '\u{E768}';
+    pub const PAUSE: char = '\u{E769}';
 }
 
 pub fn display_family() -> FontFamily {

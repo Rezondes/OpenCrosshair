@@ -1,8 +1,9 @@
-//! Layer editor on the crosshair page: the layer list and the selected layer's card.
+//! Layer editor on the crosshair page: the layer list, the selected layer's card, its
+//! pixel art and its animation.
 
 use super::crosshair::outline;
 use super::{App, card_full, color, slider};
-use crate::config::{self, Crosshair, Layer, PixelArt, Rgba, Shape};
+use crate::config::{self, Animation, Crosshair, Layer, PixelArt, Rgba, Shape};
 use crate::i18n::t;
 use crate::theme::{self, icon};
 use eframe::egui::{self, Align2, CursorIcon, Layout, Rect, RichText, Sense, Ui, vec2};
@@ -76,8 +77,146 @@ impl App {
             if let Shape::Pixels(art) = &mut l.shape {
                 pixel_editor(ui, art, &mut self.paint);
             }
+            self.animation_editor(ui, l);
         }
     }
+
+    /// The selected layer's keyframes: play or pause and the time strip on top, then the
+    /// loop, then the selected keyframe. What plays is the preview; the overlay always plays.
+    fn animation_editor(&mut self, ui: &mut Ui, l: &mut Layer) {
+        card_full(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(theme::section_title(t("Animation", "Animation")));
+                if l.animation.is_some() {
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Remove", "Entfernen")).on_hover_text(t("Removes every keyframe of this layer.", "Entfernt alle Keyframes dieser Ebene.")).clicked() {
+                            l.animation = None;
+                        }
+                    });
+                }
+            });
+            let Some(a) = l.animation.as_mut() else {
+                ui.label(RichText::new(t("Moves, turns, scales or fades this layer in a loop, on the overlay and in the preview.", "Bewegt, dreht, skaliert oder blendet diese Ebene in einer Schleife, im Overlay und in der Vorschau.")).small().color(theme::TEXT_MUTED));
+                if theme::icon_button(ui, icon::ADD, t("Animate", "Animieren")).clicked() {
+                    l.animation = Some(Animation::default());
+                    self.keyframe = 1;
+                }
+                return;
+            };
+            self.keyframe = self.keyframe.min(a.keyframes.len().saturating_sub(1));
+            let now = self.anim_ms() % a.length_ms.max(1) as u64;
+            let seconds = |ms: u64| format!("{:.2} s", ms as f32 / 1000.0);
+            ui.horizontal(|ui| {
+                let (glyph, tip) = if self.anim_since.is_some() { (icon::PAUSE, t("Pause", "Anhalten")) } else { (icon::PLAY, t("Play", "Abspielen")) };
+                if theme::icon_only_button(ui, glyph, tip).clicked() {
+                    self.play_or_pause();
+                }
+                let width = ui.available_width() - 48.0 - theme::SP_2;
+                let (seek, pick) = keyframe_strip(ui, a, now, self.keyframe, width);
+                if let Some(ms) = seek {
+                    self.seek(ms);
+                }
+                if let Some(i) = pick {
+                    self.keyframe = i;
+                }
+                ui.label(RichText::new(seconds(now)).color(theme::TEXT_MUTED));
+            });
+            theme::form_grid("animation").show(ui, |ui| {
+                ui.label(t("Loop", "Schleife"));
+                ui.add(egui::Slider::new(&mut a.length_ms, config::LOOP_MS).suffix(" ms"));
+                ui.end_row();
+                ui.label(t("Motion", "Bewegung"));
+                ui.checkbox(&mut a.ease, t("ease in and out of keyframes", "an Keyframes sanft an- und auslaufen"));
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                let room = a.keyframes.len() < config::MAX_KEYFRAMES;
+                let full = format!("{} {}.", t("At most", "Höchstens"), config::MAX_KEYFRAMES);
+                // A fixed label: one that showed the time would change width while playing.
+                let add = ui.add_enabled_ui(room, |ui| theme::icon_button(ui, icon::ADD, t("Add keyframe", "Keyframe hinzufügen")));
+                if add.inner.on_hover_text(t("At the time shown next to the strip.", "Bei der Zeit neben der Leiste.")).on_disabled_hover_text(full).clicked() {
+                    match a.keyframes.iter().position(|k| k.at_ms as u64 == now) {
+                        Some(i) => self.keyframe = i,
+                        // The pose shown now, so adding a keyframe changes nothing yet.
+                        None => {
+                            a.keyframes.push(a.pose(now));
+                            self.keyframe = a.keyframes.len() - 1;
+                        }
+                    }
+                }
+            });
+            let (i, loop_ms) = (self.keyframe, a.length_ms);
+            let mut delete = false;
+            if let Some(k) = a.keyframes.get_mut(i) {
+                ui.add_space(theme::SP_1);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} {}", t("Keyframe", "Keyframe"), i + 1)).family(theme::semibold_family()));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        delete = theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete keyframe", "Keyframe löschen")).clicked();
+                    });
+                });
+                theme::form_grid("keyframe").show(ui, |ui| {
+                    ui.label(t("Time", "Zeit"));
+                    ui.add(egui::DragValue::new(&mut k.at_ms).range(0..=loop_ms).suffix(" ms"));
+                    ui.end_row();
+                    ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t("Added to the layer's offset.", "Kommt zum Versatz der Ebene hinzu."));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut k.offset_x).range(config::KEY_OFFSET));
+                        ui.add(egui::DragValue::new(&mut k.offset_y).range(config::KEY_OFFSET));
+                    });
+                    ui.end_row();
+                    ui.label(t("Rotation", "Drehung")).on_hover_text(t("Added to the layer's rotation; 360 is a whole turn.", "Kommt zur Drehung der Ebene hinzu; 360 ist eine ganze Umdrehung."));
+                    ui.add(egui::Slider::new(&mut k.rotation, config::KEY_ROTATION).suffix("°"));
+                    ui.end_row();
+                    ui.label(t("Scale", "Skalierung"));
+                    ui.add(egui::Slider::new(&mut k.scale, config::KEY_SCALE).suffix("x").step_by(0.05));
+                    ui.end_row();
+                    ui.label(t("Opacity", "Deckkraft")).on_hover_text(t("Times the layer's opacity.", "Mal die Deckkraft der Ebene."));
+                    ui.add(egui::Slider::new(&mut k.opacity, 0.0..=1.0));
+                    ui.end_row();
+                });
+            }
+            if delete {
+                a.keyframes.remove(i);
+                self.keyframe = i.saturating_sub(1);
+            }
+        });
+    }
+}
+
+/// The loop as a rail: a diamond per keyframe (the selected one lit) and a line at `now`.
+/// Pressing scrubs; pressing on a diamond also picks that keyframe and jumps to it.
+/// Returns the time to show and the keyframe picked.
+fn keyframe_strip(ui: &mut Ui, a: &Animation, now: u64, selected: usize, width: f32) -> (Option<u64>, Option<usize>) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width.max(80.0), 28.0), Sense::click_and_drag());
+    // Room for half a diamond at either end.
+    let track = rect.shrink2(vec2(6.0, 0.0));
+    let len = a.length_ms.max(1) as f32;
+    let x_of = |ms: u64| track.left() + track.width() * ms as f32 / len;
+    let mut out = (None, None);
+    if resp.is_pointer_button_down_on()
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+    {
+        out.0 = Some((((pos.x - track.left()) / track.width()).clamp(0.0, 1.0) * len).round() as u64);
+        let near = a.keyframes.iter().enumerate().map(|(i, k)| (i, k.at_ms as u64, (x_of(k.at_ms as u64) - pos.x).abs())).filter(|k| k.2 <= 7.0);
+        if ui.input(|i| i.pointer.any_pressed())
+            && let Some((i, at, _)) = near.min_by(|a, b| a.2.total_cmp(&b.2))
+        {
+            out = (Some(at), Some(i));
+        }
+    }
+    let painter = ui.painter();
+    painter.rect_filled(Rect::from_center_size(track.center(), vec2(track.width(), 4.0)), 2, theme::CONTROL);
+    for (i, k) in a.keyframes.iter().enumerate() {
+        let c = egui::pos2(x_of(k.at_ms as u64), rect.center().y);
+        let fill = if i == selected { theme::ACCENT } else { theme::TEXT_MUTED };
+        let d = 6.0;
+        painter.add(egui::Shape::convex_polygon(vec![c - vec2(0.0, d), c + vec2(d, 0.0), c + vec2(0.0, d), c - vec2(d, 0.0)], fill, egui::Stroke::NONE));
+    }
+    let x = x_of(now);
+    painter.line_segment([egui::pos2(x, rect.top() + 2.0), egui::pos2(x, rect.bottom() - 2.0)], egui::Stroke::new(2.0, theme::TEXT));
+    resp.on_hover_cursor(CursorIcon::PointingHand);
+    out
 }
 
 /// One list row: the show switch, the name and the kind. A click on the row selects it.

@@ -6,6 +6,7 @@ use crate::i18n::t;
 use crate::render;
 use crate::theme::{self, icon};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, vec2};
+use std::time::Instant;
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
 const PREVIEW_ZOOM_MAX: f32 = 4.0;
@@ -18,16 +19,25 @@ const PREVIEW_MAX: f32 = 640.0;
 
 impl App {
     fn preview(&mut self, ui: &mut Ui, c: &Crosshair, box_side: f32) {
-        let fresh = matches!(&self.preview, Some((p, _)) if p == c);
+        // Layer animations play here as on the overlay, at the pace of `animation_gap`;
+        // an edit shows at once.
+        let at_ms = if c.animated() { self.anim_ms() } else { 0 };
+        if c.animated() && self.anim_since.is_some() {
+            ui.ctx().request_repaint_after(render::ANIMATION_FRAME);
+        }
+        let due = self.preview_due.is_none_or(|d| Instant::now() >= d);
+        let fresh = matches!(&self.preview, Some((p, at, _)) if p == c && (*at == at_ms || !due));
         if !fresh {
-            let pm = render::crosshair(&Crosshair { offset_x: 0, offset_y: 0, ..c.clone() });
+            let started = Instant::now();
+            let pm = render::crosshair_at(&Crosshair { offset_x: 0, offset_y: 0, ..c.clone() }, at_ms);
+            self.preview_due = Some(Instant::now() + render::animation_gap(started.elapsed()));
             let side = pm.width() as usize;
             // Real alpha, so the backdrop and centre guides show through; nearest keeps pixels sharp.
             let img = egui::ColorImage::from_rgba_premultiplied([side, side], pm.data());
             let tex = ui.ctx().load_texture("preview", img, TextureOptions::NEAREST);
-            self.preview = Some((c.clone(), tex));
+            self.preview = Some((c.clone(), at_ms, tex));
         }
-        let (_, tex) = self.preview.as_ref().unwrap();
+        let (_, _, tex) = self.preview.as_ref().unwrap();
         theme::card().show(ui, |ui| {
             ui.label(theme::section_title(t("Preview", "Vorschau")));
             ui.add_space(theme::SP_1);
