@@ -102,7 +102,12 @@ impl App {
         self.hide_window();
     }
 
-    fn poll_binding(&mut self, cfg: &mut Config) {
+    /// `focused`: key state is global, so leaving the window (Alt+Tab) must end the
+    /// capture, or the combo used to leave would be bound.
+    fn poll_binding(&mut self, cfg: &mut Config, focused: bool) {
+        if !focused {
+            self.binding = None;
+        }
         let Some((target, capture)) = &mut self.binding else { return };
         let target = *target;
         let key = match capture.poll() {
@@ -935,7 +940,7 @@ impl eframe::App for App {
 
         let before = self.shared.lock().cfg.clone();
         let mut cfg = before.clone();
-        self.poll_binding(&mut cfg);
+        self.poll_binding(&mut cfg, ctx.input(|i| i.viewport().focused.unwrap_or(true)));
 
         self.resize_edges(&ctx);
         egui::Panel::top("titlebar")

@@ -12,6 +12,7 @@ const SHIFT: u32 = 0x10;
 const ALT: u32 = 0x12;
 const ESCAPE: u32 = 0x1B;
 const MOUSE_LEFT: u32 = 0x01;
+const TAB: u32 = 0x09;
 
 pub fn down(vk: u32) -> bool {
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
@@ -111,7 +112,8 @@ impl Capture {
         }
         if let Some(key) = (1..=0xFE).find(|&vk| !is_modifier(vk) && down(vk)) {
             // A click elsewhere (another tab, another button) cancels instead of binding Mouse Left.
-            if key == ESCAPE || key == MOUSE_LEFT {
+            // Alt+Tab switches windows and can arrive before the focus loss does.
+            if key == ESCAPE || key == MOUSE_LEFT || (key == TAB && down(ALT)) {
                 return Captured::Cancelled;
             }
             return Captured::Done(Hotkey { key, ctrl: down(CTRL), shift: down(SHIFT), alt: down(ALT) });
