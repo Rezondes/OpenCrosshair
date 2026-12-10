@@ -135,10 +135,12 @@ impl App {
 
             row_label(ui, icon::MONITOR, t("Monitor", "Monitor"));
             ui.vertical(|ui| {
-                for (i, m) in system::monitors().iter().enumerate() {
+                let monitors = system::monitors();
+                let in_use = system::resolve_monitor(&monitors, &cfg.monitor).map(|m| m.name.clone());
+                for (i, m) in monitors.iter().enumerate() {
                     let (w, h) = m.size();
                     let primary = if m.primary { t(", primary", ", Hauptmonitor") } else { "" };
-                    let selected = cfg.monitor == m.name || (cfg.monitor.is_empty() && m.primary);
+                    let selected = in_use.as_deref() == Some(m.name.as_str());
                     if ui.radio(selected, format!("{} {}: {w}x{h}{primary}", t("Monitor", "Monitor"), i + 1)).clicked() {
                         cfg.monitor = if m.primary { String::new() } else { m.name.clone() };
                     }

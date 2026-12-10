@@ -59,11 +59,14 @@ pub fn monitors() -> Vec<Monitor> {
 }
 
 /// Center of the named monitor, or of the primary one if it is gone.
+/// The monitor the overlay uses for a saved name: that one if it is plugged in,
+/// otherwise the primary. The settings list marks the same one as selected.
+pub fn resolve_monitor<'a>(list: &'a [Monitor], name: &str) -> Option<&'a Monitor> {
+    list.iter().find(|m| m.name == name).or_else(|| list.iter().find(|m| m.primary))
+}
+
 pub fn monitor_center(name: &str) -> (i32, i32) {
-    let list = monitors();
-    list.iter()
-        .find(|m| m.name == name)
-        .or_else(|| list.iter().find(|m| m.primary))
+    resolve_monitor(&monitors(), name)
         .map(Monitor::center)
         .unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2) })
 }
@@ -144,6 +147,21 @@ pub fn bring_to_front(hwnd: HWND) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn monitor(name: &str, primary: bool) -> Monitor {
+        Monitor { name: name.into(), rect: RECT { left: 0, top: 0, right: 100, bottom: 100 }, primary }
+    }
+
+    #[test]
+    fn a_missing_monitor_falls_back_to_the_primary() {
+        let list = [monitor("\\\\.\\DISPLAY1", true), monitor("\\\\.\\DISPLAY2", false)];
+        assert_eq!(resolve_monitor(&list, "\\\\.\\DISPLAY2").unwrap().name, list[1].name);
+        assert!(resolve_monitor(&list, "\\\\.\\DISPLAY9").unwrap().primary, "unplugged");
+        assert!(resolve_monitor(&list, "").unwrap().primary, "not chosen");
+        assert!(resolve_monitor(&[], "").is_none());
+    }
+
     /// Touches the real autostart entry, so it only runs on request:
     /// `cargo test -- --ignored`
     #[test]
