@@ -1,6 +1,6 @@
 //! Sonar: which way loud sounds come from, guessed from the channel levels of what
 //! the PC plays. `Detector` and `Arcs` are pure; `Listener` feeds the detector from a
-//! WASAPI loopback capture of the chosen output device on its own thread, and only
+//! WASAPI capture of the chosen device (loopback for an output) on its own thread, and only
 //! while it lives. Nothing is stored or sent anywhere.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -217,16 +217,23 @@ unsafe fn device_name(d: &windows::Win32::Media::Audio::IMMDevice) -> windows::c
     unsafe { Ok(d.OpenPropertyStore(STGM_READ)?.GetValue(&FRIENDLY_NAME)?.to_string()) }
 }
 
-/// Names of the active output devices, for choosing one to listen to.
-pub fn output_devices() -> Vec<String> {
+/// Names of the active audio devices, outputs first, then inputs (such as a mixer's
+/// game mix), for choosing one to listen to.
+pub fn audio_devices() -> Vec<String> {
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let names = (|| -> windows::core::Result<Vec<String>> {
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-            (0..list.GetCount()?).map(|i| device_name(&list.Item(i)?)).collect()
+            let mut names = Vec::new();
+            for flow in [eRender, eCapture] {
+                let list = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+                for i in 0..list.GetCount()? {
+                    names.push(device_name(&list.Item(i)?)?);
+                }
+            }
+            Ok(names)
         }
     })()
     .unwrap_or_default();
@@ -236,8 +243,9 @@ pub fn output_devices() -> Vec<String> {
     names
 }
 
-/// The active output device whose name contains `want` (case ignored), or the
-/// default one when `want` is empty.
+/// The active output or input device whose name contains `want` (case ignored), or
+/// the default output when `want` is empty. Outputs are searched first.
+// ponytail: matched by name, enough while names differ; key by GetId if two devices share one.
 unsafe fn open_device(devices: &windows::Win32::Media::Audio::IMMDeviceEnumerator, want: &str) -> windows::core::Result<windows::Win32::Media::Audio::IMMDevice> {
     use windows::Win32::Media::Audio::*;
     unsafe {
@@ -245,25 +253,27 @@ unsafe fn open_device(devices: &windows::Win32::Media::Audio::IMMDeviceEnumerato
             return devices.GetDefaultAudioEndpoint(eRender, eConsole);
         }
         let want = want.to_lowercase();
-        let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-        for i in 0..list.GetCount()? {
-            let d = list.Item(i)?;
-            if device_name(&d)?.to_lowercase().contains(&want) {
-                return Ok(d);
+        for flow in [eRender, eCapture] {
+            let list = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+            for i in 0..list.GetCount()? {
+                let d = list.Item(i)?;
+                if device_name(&d)?.to_lowercase().contains(&want) {
+                    return Ok(d);
+                }
             }
         }
-        Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("no output device named {want:?}")))
+        Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("no audio device named {want:?}")))
     }
 }
 
-/// Loopback capture of the output device `want` (see [`open_device`]) into a detector,
+/// Capture of the device `want` (see [`open_device`]; loopback for an output) into a detector,
 /// until the `Listener` is gone or, when following the default, another device becomes
 /// the default (then Ok, to reopen on that one).
 fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str) -> windows::core::Result<()> {
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
-    use windows::core::{Error, GUID};
+    use windows::core::{Error, GUID, Interface};
     // Local, so the feature lists stay short: WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_EXTENSIBLE
     // and KSDATAFORMAT_SUBTYPE_IEEE_FLOAT.
     const FLOAT: u16 = 3;
@@ -295,7 +305,10 @@ fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str) -> windows::
         // The shared mix format is 32-bit float on every current Windows.
         let float = bits == 32 && (tag == FLOAT || sub == FLOAT_SUBTYPE);
         let init = if float && channels > 0 {
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, format, None)
+            // An output is heard through loopback, an input is recorded as it is.
+            let output = device.cast::<IMMEndpoint>()?.GetDataFlow()? == eRender;
+            let flags = if output { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, format, None)
         } else {
             Err(Error::new(E_FAIL, format!("unsupported mix format {tag:#x} with {bits} bits")))
         };
@@ -457,11 +470,11 @@ mod tests {
     }
 
     /// `SONAR_DEVICE="Ingame Mic" cargo test hears_a_named_device -- --ignored --nocapture`
-    /// while a game plays on that device: prints every event for 20 seconds.
+    /// while a game plays on that output or input: prints every event for 20 seconds.
     #[test]
     #[ignore = "needs a playing output device named in SONAR_DEVICE"]
     fn hears_a_named_device() {
-        println!("output devices: {:?}", output_devices());
+        println!("audio devices: {:?}", audio_devices());
         let want = std::env::var("SONAR_DEVICE").unwrap_or_default();
         let alive = Arc::new(AtomicU32::new(50));
         let weak = Arc::downgrade(&alive);

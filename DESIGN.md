@@ -75,7 +75,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 - Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits. The layer cards come last in the editor (second column when split): the layer list, then the selected layer's card, then for pixel art the pixel art card, then the animation card.
 - Lens page: the per-profile switch, the fade slider and the smooth zoom switch on top, then two rows of two cards (zoom and inversion; filter lens and filter look) side by side from 860 px of content width, stacked below that; each at most 520 px wide. The filter look card shows presets, color vision aid, hue highlight and motion highlight (with a `DANGER` warning while it is on); the sliders sit in a collapsed "Fine tuning" section.
 - Hotkeys, Share, General: content at most 760 px wide; longer lines are harder to scan.
-- General page: the settings card, then the sonar card with its switch in the title row; while it is on, a `DANGER` warning, the output device drop-down and the sliders show below.
+- General page: the settings card, then the sonar card with its switch in the title row; while it is on, a `DANGER` warning, the sound source drop-down and the sliders show below.
 - Scroll areas leave a 12 px lane for the scroll bar, so it never sits on a card edge.
 
 ## Components
