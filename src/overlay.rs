@@ -233,7 +233,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, lens_on, lens_preview, sonar_watch, open_settings, switched) = {
+        let (visible, lens_on, lens_preview, sonar_watch, open_settings, switched, keys_act) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -247,7 +247,9 @@ pub fn run(shared: Arc<Shared>) {
             if std::mem::take(&mut st.sonar_test) {
                 sonar_test = Some((Instant::now(), sonar::Test::default()));
             }
-            (st.visible, st.lens_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched)
+            // As in hotkeys(): no key acts while one is bound or typed in the settings window.
+            let keys_act = !st.binding && !(settings_focused && st.typing);
+            (st.visible, st.lens_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched, keys_act)
         };
         let [zoom_on, invert_on, filter_on, motion_on] = lens_on;
         // The lens buttons in the settings window follow a key at once.
@@ -320,7 +322,7 @@ pub fn run(shared: Arc<Shared>) {
         let sonar_shown = visible && listener.is_some();
         // Aiming hides the crosshair, also the one inside the zoom lens; the lenses stay.
         let (aim, hides) = (cfg.hotkeys.aim, cfg.crosshair().hide_while_aiming);
-        let meant = input::matches(&aim, &cfg.hotkeys(), input::Mods::now());
+        let meant = keys_act && input::matches(&aim, &cfg.hotkeys(), input::Mods::now());
         let reset = profile_changed || exe_changed || !visible || !hides || aim.key == 0;
         aiming = aim_toward(aiming, cfg.hotkeys.aim_mode, meant && keys.is_down(aim.key), meant && keys.went_down(aim.key), reset);
         let visible = visible && !(hides && aiming);
@@ -487,7 +489,8 @@ pub fn run(shared: Arc<Shared>) {
         if gpu.is_none() && lens_bound && gpu_tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             gpu_tried = Some(Instant::now());
             gpu = GpuLens::new(center).inspect_err(|e| eprintln!("GPU lens unavailable, using the CPU: {e}")).ok();
-            lens_gpu = Some(gpu.is_some());
+            // After a failed frame only a working one says GPU again.
+            lens_gpu = if gpu.is_none() { Some(false) } else { lens_gpu.or(Some(true)) };
             gpu_cross = None;
         }
         if pipeline.is_empty() {
@@ -535,6 +538,7 @@ pub fn run(shared: Arc<Shared>) {
             })();
             match drawn {
                 Ok(samples) => {
+                    lens_gpu = Some(true);
                     if let Some(s) = samples {
                         smooth(&mut levels, s);
                     }
