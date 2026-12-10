@@ -317,13 +317,16 @@ pub fn run(shared: Arc<Shared>) {
         input::mouse::watch_moves(motion.is_some() && pause.mouse);
         let pause_key = pause.keys.iter().any(|k| keys.is_down(k.key));
         let auto_moving = gpu.as_ref().is_some_and(GpuLens::moving);
-        let paused = pause.hides(input::moving(), pause_key, input::mouse::moved(), auto_moving, &mut motion_paused, Instant::now());
+        let h = &cfg.hotkeys;
+        let moving = h.movement.iter().any(|k| keys.is_down(k.key));
+        let firing = keys.is_down(h.fire.key);
+        let paused = pause.hides(moving, pause_key, input::mouse::moved(), auto_moving, &mut motion_paused, Instant::now());
         let on = Pipeline { zoom, invert, filter, motion, grade: look.grade, levels, opacity: 1.0 };
         let dt = last_tick.elapsed().as_secs_f32();
         last_tick = Instant::now();
         // The lines spread while moving or firing; redrawn only when a whole pixel changes,
         // the zoom lens texture with it.
-        let target = if may_spread { cfg.crosshair().spread.target(input::moving(), input::firing()) } else { 0.0 };
+        let target = if may_spread { cfg.crosshair().spread.target(moving, firing) } else { 0.0 };
         spread = glide_toward(spread, target, dt, SPREAD_EASE_MS);
         if spread.round() as u32 != spread_drawn {
             spread_drawn = spread.round() as u32;

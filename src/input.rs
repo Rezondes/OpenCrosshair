@@ -20,15 +20,6 @@ fn down(vk: u32) -> bool {
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
 }
 
-/// W, A, S or D held: the usual movement keys. Fixed, not bindable.
-pub fn moving() -> bool {
-    [0x57, 0x41, 0x53, 0x44].into_iter().any(down)
-}
-
-/// Left mouse button held: firing.
-pub fn firing() -> bool {
-    down(MOUSE_LEFT)
-}
 
 fn is_modifier(vk: u32) -> bool {
     SIDED_MODIFIERS.contains(&vk) || matches!(vk, 0x10..=0x12 | 0x5B | 0x5C)
@@ -157,6 +148,11 @@ impl Capture {
         }
         Captured::Pending
     }
+}
+
+/// The names of the bound keys among `keys`, such as "W, A, S, D".
+pub fn hotkey_names(keys: &[Hotkey]) -> String {
+    keys.iter().filter(|h| h.key != 0).map(hotkey_name).collect::<Vec<_>>().join(", ")
 }
 
 pub fn hotkey_name(h: &Hotkey) -> String {

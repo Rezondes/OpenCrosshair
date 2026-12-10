@@ -118,14 +118,14 @@ impl App {
                     egui::CollapsingHeader::new(t("Customize steps", "Stufen anpassen")).id_salt("zoom_steps").show(ui, |ui| zoom_steps_editor(ui, &mut lens.steps));
                 }
                 if bind == Bind::Motion {
-                    self.motion_pause(ui, &mut cfg.motion_pause);
+                    self.motion_pause(ui, &mut cfg.motion_pause, &cfg.hotkeys.movement);
                 }
             });
         });
     }
 
     /// When the motion marks hide: the camera moves, so the whole view would be marked.
-    fn motion_pause(&mut self, ui: &mut Ui, p: &mut MotionPause) {
+    fn motion_pause(&mut self, ui: &mut Ui, p: &mut MotionPause, movement: &[Hotkey]) {
         ui.add_space(theme::SP_2);
         ui.label(theme::section_title(t("Hide the marks while the view moves", "Markierung ausblenden, solange sich die Ansicht bewegt")));
         egui::Grid::new("motion_pause").num_columns(3).show(ui, |ui| {
@@ -138,7 +138,8 @@ impl App {
                 ui.end_row();
             }
             ui.label(t("Movement keys", "Bewegungstasten"));
-            ui.checkbox(&mut p.move_keys, t("while W, A, S or D is held", "solange W, A, S oder D gedrückt ist"));
+            let held = format!("{} ({})", t("while one is held", "solange eine gedrückt ist"), input::hotkey_names(movement));
+            ui.checkbox(&mut p.move_keys, held).on_hover_text(t("The movement keys are set on the Hotkeys tab.", "Die Bewegungstasten stehen im Tab Hotkeys."));
             ui.end_row();
             for (i, key) in p.keys.iter_mut().enumerate() {
                 self.key_button(ui, &format!("{} {}", t("Also while held", "Auch solange gedrückt"), i + 1), Bind::MotionPause(i as u8), key);
@@ -183,6 +184,28 @@ impl App {
                 "Aim hides the crosshair in profiles with \"Hide while aiming\" on. Toggle: each press starts or ends aiming; switching profiles, hiding the crosshair or another program coming to the front ends it.",
                 "Zielen blendet das Crosshair in Profilen mit \"Beim Zielen ausblenden\" aus. Umschalten: jeder Druck beginnt oder beendet das Zielen; ein Profilwechsel, das Ausblenden des Crosshairs oder ein anderes Programm im Vordergrund beendet es.",
             ));
+        });
+        card_full(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(theme::section_title(t("Movement keys", "Bewegungstasten")));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let h = &mut cfg.hotkeys;
+                    let default = h.movement == config::DEFAULT_MOVEMENT && h.fire == config::DEFAULT_FIRE;
+                    if ui.add_enabled_ui(!default, |ui| theme::quiet_button(ui, icon::UNDO, theme::TEXT_MUTED, t("W A S D and left mouse", "W A S D und linke Maustaste"))).inner.on_hover_text(t("Back to the defaults", "Zurück zum Standard")).clicked() {
+                        (h.movement, h.fire) = (config::DEFAULT_MOVEMENT, config::DEFAULT_FIRE);
+                    }
+                });
+            });
+            hint(ui, t(
+                "The crosshair spread (Crosshair tab, Lines) and the motion lens pause read these, e.g. arrow keys or Z Q S D. Held modifiers do not matter.",
+                "Die Spreizung (Tab Crosshair, Linien) und die Pause der Bewegungslupe lesen diese, z. B. Pfeiltasten oder Z Q S D. Gehaltene Modifikatoren spielen keine Rolle.",
+            ));
+            egui::Grid::new("movement_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+                for (i, label) in [t("Forward", "Vorwärts"), t("Left", "Links"), t("Back", "Rückwärts"), t("Right", "Rechts")].into_iter().enumerate() {
+                    self.key_button(ui, label, Bind::Move(i as u8), &mut cfg.hotkeys.movement[i]);
+                }
+                self.key_button(ui, t("Fire", "Schießen"), Bind::Fire, &mut cfg.hotkeys.fire);
+            });
         });
     }
 

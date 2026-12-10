@@ -220,7 +220,7 @@ impl Default for Ring {
 }
 
 /// Movement feedback: the line gap grows by `amount` while a trigger is held.
-/// Display only; the triggers are fixed to W, A, S, D and the left mouse button.
+/// Display only; the triggers are the movement keys and the fire key (`Hotkeys`).
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Spread {
@@ -272,7 +272,7 @@ impl Default for Sonar {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct MotionPause {
-    /// While W, A, S or D is held.
+    /// While a movement key (`Hotkeys::movement`) is held.
     pub move_keys: bool,
     /// While one of these is held; key 0 is unused.
     pub keys: [Hotkey; 3],
@@ -294,7 +294,7 @@ impl Default for MotionPause {
 
 impl MotionPause {
     /// Whether the marks are hidden at `now`. The arguments say which triggers are on:
-    /// W, A, S or D held, one of `keys` held, the mouse moved, most of the lens changed.
+    /// a movement key held, one of `keys` held, the mouse moved, most of the lens changed.
     /// `last` is when a chosen trigger was last on; it is updated here.
     pub fn hides(&self, move_keys: bool, keys: bool, mouse: bool, auto: bool, last: &mut Option<Instant>, now: Instant) -> bool {
         let on = (self.move_keys && move_keys) || keys || (self.mouse && mouse) || (self.auto && auto);
@@ -1028,10 +1028,14 @@ pub enum Bind {
     ZoomWheelHold,
     /// Aiming, for `Crosshair::hide_while_aiming` (`Hotkeys::aim`).
     Aim,
+    /// Forward, left, back, right (`Hotkeys::movement`); no action of their own.
+    Move(u8),
+    /// Firing (`Hotkeys::fire`); no action of its own.
+    Fire,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 14] = [
+    pub const ALL: [Bind; 19] = [
         Bind::ToggleCrosshair,
         Bind::NextProfile,
         Bind::PrevProfile,
@@ -1046,7 +1050,17 @@ impl Bind {
         Bind::MotionPause(2),
         Bind::ZoomWheelHold,
         Bind::Aim,
+        Bind::Move(0),
+        Bind::Move(1),
+        Bind::Move(2),
+        Bind::Move(3),
+        Bind::Fire,
     ];
+
+    /// Held keys read without modifiers (movement, fire): Shift+W still moves.
+    pub fn ignores_modifiers(self) -> bool {
+        matches!(self, Bind::Move(_) | Bind::Fire)
+    }
 }
 
 /// Most magnifications the zoom step key goes through.
@@ -1146,7 +1160,17 @@ pub struct Hotkeys {
     pub aim: Hotkey,
     /// Hold: aiming while the aim key is held. Toggle: each press starts or ends aiming.
     pub aim_mode: KeyMode,
+    /// Forward, left, back, right: the movement spread and the motion lens pause read
+    /// these. Modifiers are dropped when bound, so sprinting still counts as moving.
+    pub movement: [Hotkey; 4],
+    /// Firing, for the movement spread.
+    pub fire: Hotkey,
 }
+
+/// W, A, S, D.
+pub const DEFAULT_MOVEMENT: [Hotkey; 4] = [Hotkey::new(0x57), Hotkey::new(0x41), Hotkey::new(0x53), Hotkey::new(0x44)];
+/// Mouse Left.
+pub const DEFAULT_FIRE: Hotkey = Hotkey::new(0x01);
 
 impl Default for Hotkeys {
     fn default() -> Self {
@@ -1159,6 +1183,8 @@ impl Default for Hotkeys {
             zoom_wheel_hold: Hotkey::default(),
             aim: Hotkey::new(0x02), // Mouse Right
             aim_mode: KeyMode::Hold,
+            movement: DEFAULT_MOVEMENT,
+            fire: DEFAULT_FIRE,
         }
     }
 }
@@ -1528,6 +1554,8 @@ impl Config {
             Bind::MotionPause(i) => &mut self.motion_pause.keys[i as usize],
             Bind::ZoomWheelHold => &mut h.zoom_wheel_hold,
             Bind::Aim => &mut h.aim,
+            Bind::Move(i) => &mut h.movement[i as usize],
+            Bind::Fire => &mut h.fire,
         }
     }
 
@@ -1535,7 +1563,7 @@ impl Config {
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
         let (h, p) = (&self.hotkeys, &self.motion_pause.keys);
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold, h.aim]
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold, h.aim, h.movement[0], h.movement[1], h.movement[2], h.movement[3], h.fire]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -2035,6 +2063,8 @@ mod tests {
         assert_eq!(cfg.motion_pause.keys.map(|k| k.key), [0x41 + 9, 0x41 + 10, 0x41 + 11]);
         assert_eq!(cfg.hotkeys.zoom_wheel_hold.key, 0x41 + 12);
         assert_eq!(cfg.hotkeys.aim.key, 0x41 + 13);
+        assert_eq!(cfg.hotkeys.movement.map(|k| k.key), [0x41 + 14, 0x41 + 15, 0x41 + 16, 0x41 + 17]);
+        assert_eq!(cfg.hotkeys.fire.key, 0x41 + 18);
     }
 
     #[test]
@@ -2103,6 +2133,7 @@ mod tests {
         assert_eq!(cfg.hotkeys.toggle_crosshair, Hotkey::new(0x77));
         assert_eq!(cfg.zoom.key, Hotkey { key: 6, shift: true, ..Hotkey::default() });
         assert_eq!((cfg.hotkeys.aim, cfg.hotkeys.aim_mode), (Hotkey::new(0x02), KeyMode::Hold), "aim key from before it was bindable");
+        assert_eq!((cfg.hotkeys.movement, cfg.hotkeys.fire), (DEFAULT_MOVEMENT, DEFAULT_FIRE), "W A S D and left mouse from before they were bindable");
     }
 
     #[test]

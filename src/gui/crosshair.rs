@@ -109,7 +109,7 @@ impl App {
                                 ui.set_width(col);
                                 profile_editor(ui, c, &keys);
                                 size_and_position_editor(ui, c);
-                                lines_editor(ui, c);
+                                lines_editor(ui, c, &keys);
                             });
                             ui.add_space(theme::SP_4);
                             ui.vertical(|ui| {
@@ -123,7 +123,7 @@ impl App {
                         ui.set_max_width(lane);
                         profile_editor(ui, c, &keys);
                         size_and_position_editor(ui, c);
-                        lines_editor(ui, c);
+                        lines_editor(ui, c, &keys);
                         dot_and_ring_editor(ui, c);
                         self.image_editor(ui, c);
                         self.layers_editor(ui, c);
@@ -173,7 +173,7 @@ impl App {
     }
 }
 
-fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
+fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
     let l = &mut c.lines;
     let s = &mut c.spread;
     section(ui, "lines", t("Lines", "Linien"), &mut l.enabled, |ui| {
@@ -186,8 +186,8 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
         part_color(ui, &mut l.color, &mut l.adaptive);
         outline(ui, &mut l.outline);
         ui.label(t("Spread", "Spreizung")).on_hover_text(t(
-            "The lines move apart by this many pixels while W, A, S or D (moving) or the left mouse button (firing) is held, and ease back when released. Only shown on the overlay.",
-            "Die Linien gehen um so viele Pixel auseinander, solange W, A, S oder D (Bewegen) oder die linke Maustaste (Schießen) gedrückt ist, und gleiten beim Loslassen zurück. Nur im Overlay zu sehen.",
+            "The lines move apart by this many pixels while a movement key (moving) or the fire key (firing) is held, and ease back when released. The keys are set on the Hotkeys tab. Only shown on the overlay.",
+            "Die Linien gehen um so viele Pixel auseinander, solange eine Bewegungstaste (Bewegen) oder die Schusstaste (Schießen) gedrückt ist, und gleiten beim Loslassen zurück. Die Tasten stehen im Tab Hotkeys. Nur im Overlay zu sehen.",
         ));
         ui.horizontal(|ui| {
             ui.checkbox(&mut s.enabled, "");
@@ -198,8 +198,9 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
         if s.enabled {
             ui.label("");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut s.on_move, t("moving (WASD)", "Bewegen (WASD)"));
-                ui.checkbox(&mut s.on_fire, t("firing (left mouse)", "Schießen (linke Maustaste)"));
+                let tip = t("Keys set on the Hotkeys tab", "Tasten im Tab Hotkeys");
+                ui.checkbox(&mut s.on_move, format!("{} ({})", t("moving", "Bewegen"), input::hotkey_names(&keys.movement))).on_hover_text(tip);
+                ui.checkbox(&mut s.on_fire, format!("{} ({})", t("firing", "Schießen"), input::hotkey_names(&[keys.fire]))).on_hover_text(tip);
             });
             ui.end_row();
         }

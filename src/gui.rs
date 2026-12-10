@@ -10,7 +10,7 @@ mod layers;
 mod pages;
 mod profiles;
 
-use crate::config::{Bind, Config, Crosshair};
+use crate::config::{Bind, Config, Crosshair, Hotkey};
 use crate::i18n;
 use crate::input::{Capture, Captured};
 use crate::state::Shared;
@@ -170,7 +170,7 @@ impl App {
             Captured::Done(k) => k,
         };
         self.binding = None;
-        *cfg.hotkey_mut(target) = key;
+        *cfg.hotkey_mut(target) = if target.ignores_modifiers() { Hotkey::new(key.key) } else { key };
     }
 
 }
