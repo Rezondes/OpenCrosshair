@@ -52,6 +52,12 @@ impl State {
         }
         due.then(|| self.cfg.clone())
     }
+
+    /// Marks the config unsaved again after a failed write, so the next tick retries
+    /// (a locked file or a full disk is often temporary). A newer change keeps its time.
+    fn save_failed(&mut self) {
+        self.changed_at.get_or_insert_with(Instant::now);
+    }
 }
 
 pub struct Shared {
@@ -76,7 +82,8 @@ impl Shared {
         let _in_order = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let Some(cfg) = self.lock().take_due(min_age) else { return };
         if let Err(e) = cfg.save() {
-            eprintln!("saving config failed: {e}");
+            eprintln!("saving config failed, will retry: {e}");
+            self.lock().save_failed();
         }
     }
 
@@ -100,6 +107,16 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::config::Crosshair;
+
+    #[test]
+    fn a_failed_save_is_due_again() {
+        let shared = Shared::new(Config::default());
+        let mut st = shared.lock();
+        st.mark_changed();
+        assert!(st.take_due(Duration::ZERO).is_some());
+        st.save_failed();
+        assert!(st.take_due(Duration::ZERO).is_some(), "retried");
+    }
 
     #[test]
     fn a_change_is_due_for_saving_once_and_only_when_old_enough() {
