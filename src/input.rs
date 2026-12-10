@@ -1,7 +1,7 @@
 //! Key polling with GetAsyncKeyState. Polling does not consume input,
 //! so the game still sees every key, and it works for mouse buttons.
 
-use crate::config::Hotkey;
+use crate::config::{Hotkey, MAX_VK};
 use crate::i18n::t;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyNameTextW, MAPVK_VK_TO_VSC, MapVirtualKeyW,
@@ -12,6 +12,8 @@ const SHIFT: u32 = 0x10;
 const ALT: u32 = 0x12;
 const ESCAPE: u32 = 0x1B;
 const MOUSE_LEFT: u32 = 0x01;
+/// Left and right Shift, Ctrl and Alt (VK_LSHIFT..VK_RMENU).
+const SIDED_MODIFIERS: std::ops::RangeInclusive<u32> = 0xA0..=0xA5;
 const TAB: u32 = 0x09;
 
 pub fn down(vk: u32) -> bool {
@@ -19,7 +21,7 @@ pub fn down(vk: u32) -> bool {
 }
 
 fn is_modifier(vk: u32) -> bool {
-    matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+    SIDED_MODIFIERS.contains(&vk) || matches!(vk, 0x10..=0x12 | 0x5B | 0x5C)
 }
 
 /// Modifier state, sampled once per tick.
@@ -99,7 +101,7 @@ impl Keys {
 }
 
 fn any_down() -> bool {
-    (1..=0xFE).any(down)
+    (1..=MAX_VK).any(down)
 }
 
 pub enum Captured {
@@ -125,7 +127,7 @@ impl Capture {
             self.wait_release = any_down();
             return Captured::Pending;
         }
-        if let Some(key) = (1..=0xFE).find(|&vk| !is_modifier(vk) && down(vk)) {
+        if let Some(key) = (1..=MAX_VK).find(|&vk| !is_modifier(vk) && down(vk)) {
             // A click elsewhere (another tab, another button) cancels instead of binding Mouse Left.
             // Alt+Tab switches windows and can arrive before the focus loss does.
             if key == ESCAPE || key == MOUSE_LEFT || (key == TAB && down(ALT)) {
@@ -135,7 +137,7 @@ impl Capture {
             return Captured::Done(Hotkey { key, ctrl: m.ctrl, shift: m.shift, alt: m.alt });
         }
         // Left/right specific codes, so "Left Shift" can be bound on its own.
-        match (0xA0..=0xA5).find(|&vk| down(vk)) {
+        match SIDED_MODIFIERS.clone().find(|&vk| down(vk)) {
             Some(m) => self.lone_modifier = Some(m),
             None => {
                 if let Some(m) = self.lone_modifier.take() {

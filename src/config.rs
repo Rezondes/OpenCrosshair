@@ -245,6 +245,9 @@ pub enum KeyMode {
     Toggle,
 }
 
+/// Highest Windows virtual-key code; 0xFF is reserved.
+pub const MAX_VK: u32 = 0xFE;
+
 /// A key plus required modifiers. `key` is a Windows virtual-key code, 0 = unbound.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
 #[serde(from = "HotkeyRepr")]
@@ -396,7 +399,7 @@ fn clamp_outline(o: &mut Outline) {
 }
 
 fn clamp_key(h: &mut Hotkey) {
-    if h.key > 0xFE {
+    if h.key > MAX_VK {
         *h = Hotkey::default();
     }
 }
