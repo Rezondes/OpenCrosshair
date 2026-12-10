@@ -473,7 +473,7 @@ impl App {
                 {
                     // The size cap keeps a wrong file pick from loading something huge.
                     let r = match std::fs::metadata(&path) {
-                        Ok(m) if m.len() > 1024 * 1024 => Err(t("File is too large for a crosshair.", "Datei ist zu groß für ein Crosshair.").to_string()),
+                        Ok(m) if m.len() > config::MAX_IMPORT_BYTES as u64 => Err(t("File is too large for a crosshair.", "Datei ist zu groß für ein Crosshair.").to_string()),
                         _ => std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Crosshair::from_share_code(&s)),
                     };
                     self.add_imported(cfg, r);

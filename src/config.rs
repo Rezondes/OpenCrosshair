@@ -171,6 +171,8 @@ impl ImageLayer {
 
 pub const MAX_IMAGE_SIDE: u32 = 256;
 pub const MAX_IMAGE_BYTES: usize = 256 * 1024;
+/// Largest share code or crosshair file accepted; an embedded image is the bulk of it.
+pub const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 
 /// One crosshair design. This is what gets shared.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -419,7 +421,7 @@ impl Crosshair {
     /// Accepts a share code or plain JSON.
     pub fn from_share_code(code: &str) -> Result<Self, String> {
         let code = code.trim();
-        if code.len() > 1024 * 1024 {
+        if code.len() > MAX_IMPORT_BYTES {
             return Err(t("Code is too long.", "Code ist zu lang.").into());
         }
         let json = match code.strip_prefix(SHARE_PREFIX) {
