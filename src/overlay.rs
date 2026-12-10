@@ -110,10 +110,6 @@ pub fn bring_to_front(hwnd: HWND) {
     }
 }
 
-unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(h, m, wp, lp) }
-}
-
 /// A top-down 32-bit bitmap selected into its own memory DC, resized on demand.
 struct Dib {
     screen: HDC,
@@ -178,7 +174,8 @@ impl LayeredWindow {
         unsafe {
             let class = wide("OpenCrosshairOverlay");
             let hinst = GetModuleHandleW(null_mut());
-            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            // Click-through windows handle no messages themselves.
+            let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc); // fails harmlessly on the second window
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
