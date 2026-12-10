@@ -3,6 +3,20 @@
 use super::*;
 
 impl App {
+    fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
+        ui.label(label);
+        let listening = self.binding.as_ref().is_some_and(|(b, _)| *b == target);
+        let text = if listening { t("Press keys... (Esc or click cancels)", "Tasten drücken... (Esc oder Klick bricht ab)").to_string() } else { input::hotkey_name(key) };
+        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), RichText::new(text));
+        if ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0))).clicked() {
+            self.binding = Some((target, Capture::new()));
+        }
+        if ui.add_enabled_ui(key.key != 0, |ui| theme::icon_only_button(ui, icon::DELETE, t("Clear", "Entfernen"))).inner.clicked() {
+            *key = Hotkey::default();
+        }
+        ui.end_row();
+    }
+
     pub(super) fn lenses_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         hint(ui, t(
             "Both lenses sit on the screen center. While this tab is open, their radii are outlined on the screen in the colors next to the titles. With both on, the screen is inverted first and then zoomed, so the inverted area grows by the zoom factor.",
@@ -212,5 +226,16 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
             ui.selectable_value(&mut lens.mode, KeyMode::Toggle, t("Toggle", "Umschalten"));
         });
         ui.end_row();
+    });
+}
+
+fn hint(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).color(theme::TEXT_MUTED));
+}
+
+fn row_label(ui: &mut Ui, ic: char, text: &str) {
+    ui.horizontal(|ui| {
+        ui.label(theme::icon_text(ic, theme::ICON_SIZE).color(theme::TEXT_MUTED));
+        ui.label(text);
     });
 }

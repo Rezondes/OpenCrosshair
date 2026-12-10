@@ -3,13 +3,13 @@
 use super::*;
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
-pub(super) const PREVIEW_ZOOM_MAX: f32 = 4.0;
+const PREVIEW_ZOOM_MAX: f32 = 4.0;
 /// Editor column bounds on the crosshair page.
-pub(super) const EDITOR_MIN: f32 = 340.0;
-pub(super) const EDITOR_MAX: f32 = 420.0;
+const EDITOR_MIN: f32 = 340.0;
+const EDITOR_MAX: f32 = 420.0;
 /// Preview box bounds; it takes the room the editor leaves.
-pub(super) const PREVIEW_MIN: f32 = 200.0;
-pub(super) const PREVIEW_MAX: f32 = 640.0;
+const PREVIEW_MIN: f32 = 200.0;
+const PREVIEW_MAX: f32 = 640.0;
 
 impl App {
     pub(super) fn profiles(&mut self, ui: &mut Ui, cfg: &mut Config) {
@@ -345,5 +345,26 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
         slider(ui, t("Thickness", "Dicke"), &mut r.thickness, config::RING_THICKNESS);
         color(ui, t("Color", "Farbe"), &mut r.color);
         outline(ui, &mut r.outline);
+    });
+}
+
+fn outline(ui: &mut Ui, o: &mut Outline) {
+    ui.label(t("Outline", "Umrandung"));
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut o.enabled, "");
+        ui.spacing_mut().slider_width = 70.0;
+        ui.add_enabled(o.enabled, egui::Slider::new(&mut o.thickness, config::OUTLINE));
+        ui.add_enabled_ui(o.enabled, |ui| ui.color_edit_button_srgba_unmultiplied(&mut o.color));
+    });
+    ui.end_row();
+}
+
+fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl FnOnce(&mut Ui)) {
+    card_full(ui, |ui| {
+        ui.checkbox(enabled, theme::section_title(title));
+        if *enabled {
+            ui.add_space(theme::SP_1);
+            egui::Grid::new(id).num_columns(2).spacing([theme::SP_3, theme::SP_2]).show(ui, body);
+        }
     });
 }

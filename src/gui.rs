@@ -109,20 +109,6 @@ impl App {
         *cfg.hotkey_mut(target) = key;
     }
 
-    fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
-        ui.label(label);
-        let listening = self.binding.as_ref().is_some_and(|(b, _)| *b == target);
-        let text = if listening { t("Press keys... (Esc or click cancels)", "Tasten drücken... (Esc oder Klick bricht ab)").to_string() } else { input::hotkey_name(key) };
-        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), RichText::new(text));
-        if ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0))).clicked() {
-            self.binding = Some((target, Capture::new()));
-        }
-        if ui.add_enabled_ui(key.key != 0, |ui| theme::icon_only_button(ui, icon::DELETE, t("Clear", "Entfernen"))).inner.clicked() {
-            *key = Hotkey::default();
-        }
-        ui.end_row();
-    }
-
 }
 
 fn color(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
@@ -131,31 +117,10 @@ fn color(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
     ui.end_row();
 }
 
-fn outline(ui: &mut Ui, o: &mut Outline) {
-    ui.label(t("Outline", "Umrandung"));
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut o.enabled, "");
-        ui.spacing_mut().slider_width = 70.0;
-        ui.add_enabled(o.enabled, egui::Slider::new(&mut o.thickness, config::OUTLINE));
-        ui.add_enabled_ui(o.enabled, |ui| ui.color_edit_button_srgba_unmultiplied(&mut o.color));
-    });
-    ui.end_row();
-}
-
 fn slider(ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>) {
     ui.label(label);
     ui.add(egui::Slider::new(v, range));
     ui.end_row();
-}
-
-fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl FnOnce(&mut Ui)) {
-    card_full(ui, |ui| {
-        ui.checkbox(enabled, theme::section_title(title));
-        if *enabled {
-            ui.add_space(theme::SP_1);
-            egui::Grid::new(id).num_columns(2).spacing([theme::SP_3, theme::SP_2]).show(ui, body);
-        }
-    });
 }
 
 /// A card that fills the width, followed by the gap between cards.
@@ -167,17 +132,6 @@ fn card_full(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         body(ui);
     });
     ui.add_space(theme::SP_3);
-}
-
-fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(theme::TEXT_MUTED));
-}
-
-fn row_label(ui: &mut Ui, ic: char, text: &str) {
-    ui.horizontal(|ui| {
-        ui.label(theme::icon_text(ic, theme::ICON_SIZE).color(theme::TEXT_MUTED));
-        ui.label(text);
-    });
 }
 
 impl eframe::App for App {

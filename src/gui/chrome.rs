@@ -2,10 +2,10 @@
 
 use super::*;
 
-pub(super) const TOAST_DURATION: Duration = Duration::from_secs(4);
+const TOAST_DURATION: Duration = Duration::from_secs(4);
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.0;
-pub(super) const RESIZE_EDGE: f32 = 5.0;
-pub(super) const LOGO_SIZE: f32 = 20.0;
+const RESIZE_EDGE: f32 = 5.0;
+const LOGO_SIZE: f32 = 20.0;
 
 impl App {
     /// Own window bar: drag to move, double-click to maximize, window buttons at the right.
