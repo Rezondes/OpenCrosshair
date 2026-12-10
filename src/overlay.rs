@@ -52,18 +52,21 @@ fn toast_opacity(age: Duration) -> Option<f32> {
     (s < HOLD + FADE).then(|| ((HOLD + FADE - s) / FADE).min(1.0))
 }
 
-fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut bool, act: bool) {
-    if lens.key.key == 0 {
-        // Unbinding a toggled-on lens must not leave it stuck on.
-        *on = false;
-        return;
+/// Whether a lens shows. `latched`: switched on by a press in toggle mode or by the settings
+/// window's button (`State::flip_lens`), until switched again. A hold key shows the lens while
+/// `held`, on top; its press ends a latch, so the key always takes over.
+fn lens_shows(latched: &mut bool, mode: KeyMode, held: bool, pressed: bool) -> bool {
+    match mode {
+        KeyMode::Hold if pressed => *latched = false,
+        KeyMode::Toggle if pressed => *latched = !*latched,
+        _ => {}
     }
-    let meant = input::matches(&lens.key, all, m);
-    match lens.mode {
-        KeyMode::Hold => *on = act && meant && keys.is_down(lens.key.key),
-        KeyMode::Toggle if act && meant && keys.went_down(lens.key.key) => *on = !*on,
-        KeyMode::Toggle => {}
-    }
+    *latched || (mode == KeyMode::Hold && held)
+}
+
+fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, latched: &mut bool, act: bool) -> bool {
+    let meant = act && input::matches(&lens.key, all, m);
+    lens_shows(latched, lens.mode, meant && keys.is_down(lens.key.key), meant && keys.went_down(lens.key.key))
 }
 
 /// Whether the player aims now, for `Crosshair::hide_while_aiming`. Hold: while the aim key
@@ -97,10 +100,9 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     if fired(&h.prev_profile) {
         st.switch_profile((st.cfg.active + n - 1) % n);
     }
-    lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
-    lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
-    lens_key(keys, &filter, &all, m, &mut st.filter_on, act);
-    lens_key(keys, &motion, &all, m, &mut st.motion_on, act);
+    for (i, lens) in [zoom, invert, filter, motion].iter().enumerate() {
+        st.lens_on[i] = lens_key(keys, lens, &all, m, &mut st.lens_latched[i], act);
+    }
     if fired(&h.zoom_step) {
         let mut look = st.cfg.lenses();
         look.zoom.factor = config::next_zoom_step(look.zoom.factor, &look.zoom.steps);
@@ -206,6 +208,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut zoom_shown: Option<f32> = None;
     // Aiming, toggled by the aim key in toggle mode (see aim_toward). Display only.
     let mut aiming = false;
+    let mut lens_on_shown = [false; 4];
     let mut last_tick = Instant::now();
 
     loop {
@@ -227,7 +230,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, zoom_on, invert_on, filter_on, motion_on, lens_preview, sonar_watch, open_settings, switched) = {
+        let (visible, lens_on, lens_preview, sonar_watch, open_settings, switched) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -241,8 +244,16 @@ pub fn run(shared: Arc<Shared>) {
             if std::mem::take(&mut st.sonar_test) {
                 sonar_test = Some((Instant::now(), sonar::Test::default()));
             }
-            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.motion_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched)
+            (st.visible, st.lens_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched)
         };
+        let [zoom_on, invert_on, filter_on, motion_on] = lens_on;
+        // The lens buttons in the settings window follow a key at once.
+        if lens_on != lens_on_shown {
+            lens_on_shown = lens_on;
+            if settings_shown && let Some(ctx) = shared.egui.get() {
+                ctx.request_repaint();
+            }
+        }
         let mut monitor_moved = false;
         let mut profile_changed = false;
         if let Some(new) = changed {
@@ -460,7 +471,8 @@ pub fn run(shared: Arc<Shared>) {
             }
         }
         // Set up ahead of the first key press: it takes a few hundred milliseconds.
-        let lens_bound = [&cfg.zoom, &cfg.invert, &cfg.filter, &cfg.motion].iter().any(|l| l.key.key != 0);
+        // A lens switched on by its button needs no key.
+        let lens_bound = [&cfg.zoom, &cfg.invert, &cfg.filter, &cfg.motion].iter().any(|l| l.key.key != 0) || lens_on.contains(&true);
         if gpu.is_none() && lens_bound && gpu_tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             gpu_tried = Some(Instant::now());
             gpu = GpuLens::new(center).inspect_err(|e| eprintln!("GPU lens unavailable, using the CPU: {e}")).ok();
@@ -594,6 +606,22 @@ mod tests {
             s = glide_toward(s, 0.0, 0.004, SPREAD_EASE_MS);
         }
         assert_eq!(s, 0.0, "fully closed again, so the overlay stops redrawing");
+    }
+
+    #[test]
+    fn a_lens_button_latches_and_its_key_takes_over() {
+        use KeyMode::{Hold, Toggle};
+        let mut latched = false;
+        assert!(lens_shows(&mut latched, Hold, true, true), "hold key held: shows");
+        assert!(!lens_shows(&mut latched, Hold, false, false), "released: gone");
+        latched = true; // the button
+        assert!(lens_shows(&mut latched, Hold, false, false), "button on: stays without a key");
+        assert!(lens_shows(&mut latched, Hold, true, true) && !latched, "a hold press ends the latch ...");
+        assert!(!lens_shows(&mut latched, Hold, false, false), "... so the release switches it off");
+        latched = true; // the button again
+        assert!(lens_shows(&mut latched, Toggle, true, false), "toggle: a held key changes nothing");
+        assert!(!lens_shows(&mut latched, Toggle, true, true), "toggle: a press switches it off");
+        assert!(lens_shows(&mut latched, Toggle, true, true), "and on again");
     }
 
     #[test]

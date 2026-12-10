@@ -13,10 +13,11 @@ pub struct State {
     pub revision: u64,
     pub changed_at: Option<Instant>,
     pub visible: bool,
-    pub zoom_on: bool,
-    pub invert_on: bool,
-    pub filter_on: bool,
-    pub motion_on: bool,
+    /// Zoom, inversion, filter, motion: whether each shows now (set by the overlay each tick).
+    pub lens_on: [bool; 4],
+    /// Switched on by a key in toggle mode or the settings window's button, until switched
+    /// again (see `overlay::lens_shows`). Runtime only, never part of the config.
+    pub lens_latched: [bool; 4],
     /// The settings window is waiting for a key to bind.
     pub binding: bool,
     /// A text field in the settings window has keyboard focus.
@@ -38,6 +39,12 @@ impl State {
     pub fn mark_changed(&mut self) {
         self.revision += 1;
         self.changed_at = Some(Instant::now());
+    }
+
+    /// Switches lens `i` (zoom, inversion, filter, motion) like its key in toggle mode.
+    /// The overlay shows it on its next tick.
+    pub fn flip_lens(&mut self, i: usize) {
+        self.lens_latched[i] = !self.lens_on[i];
     }
 
     /// Makes profile `i` active from outside the settings window (hotkey, tray, game).
@@ -92,7 +99,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, motion_on: false, binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 

@@ -81,13 +81,16 @@ impl App {
         ui.vertical(|ui| {
             ui.set_width(width);
             card_full(ui, |ui| {
-                let (lens, ic, title, color, id) = match bind {
-                    Bind::Zoom => (&mut look.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, "zoom"),
-                    Bind::Invert => (&mut look.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, "invert"),
-                    Bind::Filter => (&mut look.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter"),
-                    _ => (&mut look.motion, icon::MOTION, t("Motion", "Bewegung"), render::MOTION_PREVIEW, "motion"),
+                let (lens, ic, title, color, id, i) = match bind {
+                    Bind::Zoom => (&mut look.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, "zoom", 0),
+                    Bind::Invert => (&mut look.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, "invert", 1),
+                    Bind::Filter => (&mut look.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter", 2),
+                    _ => (&mut look.motion, icon::MOTION, t("Motion", "Bewegung"), render::MOTION_PREVIEW, "motion", 3),
                 };
-                lens_title(ui, ic, title, color);
+                let on = self.shared.lock().lens_on[i];
+                if lens_title(ui, ic, title, color, on) {
+                    self.shared.lock().flip_lens(i);
+                }
                 if bind == Bind::Motion {
                     hint(ui, t(
                         "Marks in the tint what changed since the last frame, over the live screen. Needs the GPU path; on the CPU fallback (Remote Desktop) only the border shows.",
@@ -442,16 +445,25 @@ impl App {
     }
 }
 
-fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4]) {
-    ui.horizontal(|ui| {
+/// The card title with the lens's on/off button at the right; true when that was clicked.
+fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4], on: bool) -> bool {
+    let clicked = ui.horizontal(|ui| {
         ui.label(theme::icon_text(ic, 16.0));
         ui.label(theme::section_title(text));
         // Same colour as the ring this lens draws on the screen while the tab is open.
         let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
         let [r, g, b, a] = color;
         ui.painter().circle_filled(dot.center(), 5.0, Color32::from_rgba_unmultiplied(r, g, b, a));
-    });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = (theme::icon_text(icon::POWER, theme::ICON_SIZE), RichText::new(if on { t("On", "An") } else { t("Off", "Aus") }));
+            ui.add(egui::Button::new(label).selected(on).min_size(vec2(64.0, 0.0))).on_hover_text(t(
+                "Switches the lens on or off, like its key in toggle mode. Also shows when a key switched it.",
+                "Schaltet die Lupe an oder aus, wie ihre Taste im Umschaltmodus. Zeigt auch, wenn eine Taste sie geschaltet hat.",
+            )).clicked()
+        }).inner
+    }).inner;
     ui.add_space(theme::SP_1);
+    clicked
 }
 
 /// Slider over a half size that shows and takes the full size (2 x half + 1 pixels).
