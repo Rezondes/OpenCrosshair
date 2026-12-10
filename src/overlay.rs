@@ -93,7 +93,7 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     lens_key(keys, &motion, &all, m, &mut st.motion_on, act);
     if fired(&h.zoom_step) {
         let mut look = st.cfg.lenses();
-        look.zoom.factor = config::next_zoom_step(look.zoom.factor);
+        look.zoom.factor = config::next_zoom_step(look.zoom.factor, &look.zoom.steps);
         st.cfg.set_lenses(look);
         st.mark_changed();
     }

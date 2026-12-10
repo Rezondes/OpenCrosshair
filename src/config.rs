@@ -854,6 +854,8 @@ pub struct Lens {
     pub half_height: u32,
     /// Magnification; only the zoom lens uses it.
     pub factor: f32,
+    /// What the zoom step key goes through; only the zoom lens uses it.
+    pub steps: ZoomSteps,
     /// Only the zoom lens uses it.
     pub smoothing: Smoothing,
     /// Where the magnified image shows; only the zoom lens uses it.
@@ -878,6 +880,7 @@ impl Default for Lens {
             half_width: 240,
             half_height: 135,
             factor: 3.0,
+            steps: ZoomSteps::default(),
             smoothing: Smoothing::Off,
             position: LensPosition::Center,
             margin: 20,
@@ -1017,7 +1020,7 @@ pub enum Bind {
     Invert,
     Filter,
     Motion,
-    /// Steps the zoom magnification through `ZOOM_STEPS`.
+    /// Steps the zoom magnification through `Lens::steps`.
     ZoomStep,
     /// Hides the motion lens marks while held (`MotionPause::keys`); no action of its own.
     MotionPause(u8),
@@ -1041,11 +1044,84 @@ impl Bind {
 }
 
 /// Magnifications the zoom step key cycles through.
-pub const ZOOM_STEPS: [f32; 3] = [2.0, 4.0, 8.0];
+pub const MAX_ZOOM_STEPS: usize = 6;
 
-/// The step after `factor`: the next larger one, after the largest the first again.
-pub fn next_zoom_step(factor: f32) -> f32 {
-    ZOOM_STEPS.into_iter().find(|&s| s > factor + 0.01).unwrap_or(ZOOM_STEPS[0])
+/// The magnifications the zoom step key goes through: 1 to `MAX_ZOOM_STEPS` of them,
+/// each in `ZOOM_FACTOR` in quarter steps. Stored as a plain list; `Lens::sanitize`
+/// sorts it and drops doubles, the editor may leave it in any order meanwhile.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(from = "Vec<f32>", into = "Vec<f32>")]
+pub struct ZoomSteps {
+    values: [f32; MAX_ZOOM_STEPS],
+    len: usize,
+}
+
+impl Default for ZoomSteps {
+    fn default() -> Self {
+        Self::from(vec![2.0, 4.0, 8.0])
+    }
+}
+
+/// Takes the first `MAX_ZOOM_STEPS`; an empty list gives the default steps.
+impl From<Vec<f32>> for ZoomSteps {
+    fn from(v: Vec<f32>) -> Self {
+        if v.is_empty() {
+            return Self::default();
+        }
+        let mut s = Self { values: [0.0; MAX_ZOOM_STEPS], len: v.len().min(MAX_ZOOM_STEPS) };
+        s.values[..s.len].copy_from_slice(&v[..s.len]);
+        s
+    }
+}
+
+impl From<ZoomSteps> for Vec<f32> {
+    fn from(s: ZoomSteps) -> Self {
+        s.values().to_vec()
+    }
+}
+
+impl ZoomSteps {
+    pub fn values(&self) -> &[f32] {
+        &self.values[..self.len]
+    }
+
+    pub fn values_mut(&mut self) -> &mut [f32] {
+        &mut self.values[..self.len]
+    }
+
+    /// Valid steps in rising order without doubles: rounded to quarters and clamped to
+    /// `ZOOM_FACTOR`; broken ones (not finite) dropped.
+    pub fn sorted(&self) -> Vec<f32> {
+        let mut v: Vec<f32> = self.values().iter().filter(|v| v.is_finite()).map(|v| clamp_to((v * 4.0).round() / 4.0, &ZOOM_FACTOR)).collect();
+        v.sort_by(f32::total_cmp);
+        v.dedup();
+        v
+    }
+
+    /// Appends `v`, if there is room.
+    pub fn push(&mut self, v: f32) {
+        if self.len < MAX_ZOOM_STEPS {
+            self.values[self.len] = v;
+            self.len += 1;
+        }
+    }
+
+    /// Removes step `i`, never the last one left.
+    pub fn remove(&mut self, i: usize) {
+        if self.len > 1 && i < self.len {
+            self.values.copy_within(i + 1..self.len, i);
+            self.len -= 1;
+            // Unused slots stay 0, so equal lists compare equal.
+            self.values[self.len] = 0.0;
+        }
+    }
+}
+
+/// The step after `factor` among `steps` (in any order): the next larger one, after
+/// the largest the smallest again.
+pub fn next_zoom_step(factor: f32, steps: &ZoomSteps) -> f32 {
+    let s = steps.sorted();
+    s.iter().copied().find(|&v| v > factor + 0.01).or(s.first().copied()).unwrap_or(factor)
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -1382,6 +1458,7 @@ impl Lens {
         self.half_width = clamp_to(self.half_width, &LENS_RADIUS);
         self.half_height = clamp_to(self.half_height, &LENS_RADIUS);
         self.factor = if self.factor.is_finite() { clamp_to(self.factor, &ZOOM_FACTOR) } else { 2.0 };
+        self.steps = ZoomSteps::from(self.steps.sorted());
         self.border = clamp_to(self.border, &LENS_BORDER);
         self.margin = clamp_to(self.margin, &LENS_MARGIN);
         self.sensitivity = clamp_to(self.sensitivity, &MOTION_SENSITIVITY);
@@ -1966,11 +2043,31 @@ mod tests {
 
     #[test]
     fn zoom_steps_go_up_then_wrap() {
-        assert_eq!(next_zoom_step(1.0), 2.0);
-        assert_eq!(next_zoom_step(2.0), 4.0);
-        assert_eq!(next_zoom_step(3.0), 4.0, "an in-between factor goes to the next step");
-        assert_eq!(next_zoom_step(8.0), 2.0);
-        assert_eq!(next_zoom_step(10.0), 2.0);
+        let d = ZoomSteps::default();
+        assert_eq!(next_zoom_step(1.0, &d), 2.0);
+        assert_eq!(next_zoom_step(2.0, &d), 4.0);
+        assert_eq!(next_zoom_step(3.0, &d), 4.0, "an in-between factor goes to the next step");
+        assert_eq!(next_zoom_step(8.0, &d), 2.0);
+        assert_eq!(next_zoom_step(10.0, &d), 2.0);
+        let own = ZoomSteps::from(vec![6.0, 1.5, 3.0]);
+        assert_eq!(next_zoom_step(1.0, &own), 1.5, "in any order");
+        assert_eq!(next_zoom_step(1.5, &own), 3.0);
+        assert_eq!(next_zoom_step(6.0, &own), 1.5);
+        assert_eq!(next_zoom_step(4.0, &ZoomSteps::from(vec![4.0])), 4.0, "a single step stays");
+    }
+
+    #[test]
+    fn zoom_steps_are_sorted_clamped_and_loaded_from_any_list() {
+        let mut lens: Lens = serde_json::from_str(r#"{"steps":[8.0,2.1,40.0,2.0,0.0,1e40,3.0,5.0]}"#).unwrap();
+        lens.sanitize();
+        assert_eq!(lens.steps.values(), [1.0, 2.0, 8.0, 10.0], "the first six, rounded to quarters, clamped, sorted, once each");
+        let mut empty: Lens = serde_json::from_str(r#"{"steps":[]}"#).unwrap();
+        empty.sanitize();
+        assert_eq!(empty.steps, ZoomSteps::default());
+        let old: Lens = serde_json::from_str(r#"{"factor":2.0}"#).unwrap();
+        assert_eq!(old.steps.values(), [2.0, 4.0, 8.0], "older configs keep 2x / 4x / 8x");
+        let back: Lens = serde_json::from_str(&serde_json::to_string(&lens).unwrap()).unwrap();
+        assert_eq!(back.steps, lens.steps);
     }
 
     #[test]

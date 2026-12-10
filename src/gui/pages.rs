@@ -1,7 +1,7 @@
 //! The other pages: lenses (zoom, inversion, filter, motion), hotkeys, share, general (with the sonar).
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing, Sonar};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing, Sonar, ZoomSteps};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -106,9 +106,14 @@ impl App {
                 egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| {
                     self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key);
                     if bind == Bind::Zoom {
-                        self.key_button(ui, t("Key for 2x / 4x / 8x", "Taste für 2x / 4x / 8x"), Bind::ZoomStep, &mut cfg.hotkeys.zoom_step);
+                        let steps: Vec<String> = lens.steps.sorted().iter().map(|v| format!("{v}x").replace('.', t(".", ","))).collect();
+                        let label = format!("{} {}", t("Key for", "Taste für"), steps.join(" / "));
+                        self.key_button(ui, &label, Bind::ZoomStep, &mut cfg.hotkeys.zoom_step);
                     }
                 });
+                if bind == Bind::Zoom {
+                    egui::CollapsingHeader::new(t("Customize steps", "Stufen anpassen")).id_salt("zoom_steps").show(ui, |ui| zoom_steps_editor(ui, &mut lens.steps));
+                }
                 if bind == Bind::Motion {
                     self.motion_pause(ui, &mut cfg.motion_pause);
                 }
@@ -516,6 +521,32 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, bind: Bind) {
 }
 
 /// Presets and fine-tuning of the visibility filter's color grade.
+/// The zoom step key's magnifications, in the order typed; the key goes through them rising.
+fn zoom_steps_editor(ui: &mut Ui, steps: &mut ZoomSteps) {
+    let (mut remove, n) = (None, steps.values().len());
+    theme::form_grid("zoom_steps").show(ui, |ui| {
+        for (i, v) in steps.values_mut().iter_mut().enumerate() {
+            ui.label(format!("{} {}", t("Step", "Stufe"), i + 1));
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(v, config::ZOOM_FACTOR).suffix("x").step_by(0.25));
+                if ui.add_enabled_ui(n > 1, |ui| theme::icon_only_button(ui, icon::DELETE, t("Remove step", "Stufe entfernen"))).inner.clicked() {
+                    remove = Some(i);
+                }
+            });
+            ui.end_row();
+        }
+    });
+    if let Some(i) = remove {
+        steps.remove(i);
+    }
+    let room = n < config::MAX_ZOOM_STEPS;
+    if ui.add_enabled_ui(room, |ui| theme::icon_button(ui, icon::ADD, t("Add step", "Stufe hinzufügen"))).inner.clicked() {
+        // Twice the largest, as far as it goes.
+        let top = steps.sorted().last().copied().unwrap_or(1.0);
+        steps.push((top * 2.0).min(*config::ZOOM_FACTOR.end()));
+    }
+}
+
 fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
     ui.vertical(|ui| {
         ui.set_width(width);

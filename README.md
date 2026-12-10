@@ -19,7 +19,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
 - Counter-Strike crosshair codes (`CSGO-xxxxx-...` and the newer `CS...`) import as a new profile. The result is an approximation: CS styles become a static cross, circle or dot, split and dynamic settings are dropped, and sizes are converted for a 1080p screen (old CS:GO units at 2.25 px per unit, from memory of the game's formula, not measured)
 - Four lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
-  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; a key of its own steps it through 2x, 4x and 8x; smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp); picture in picture: the magnified center can show in a corner of the monitor instead (with a set distance to the edges), so the aim area and the crosshair stay in view; the other lenses then stay on the center and show inside the zoom as well
+  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; a key of its own steps it through 2x, 4x and 8x, or 1 to 6 steps of your own (1x to 10x, in quarters; "Customize steps" on the zoom card, kept per profile with the magnification); smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp); picture in picture: the magnified center can show in a corner of the monitor instead (with a set distance to the edges), so the aim area and the crosshair stay in view; the other lenses then stay on the center and show inside the zoom as well
   - Color inversion
   - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten, color vision aids, Highlight red, Outlines) plus auto contrast, contrast, brightness, mid tones, saturation, sharpness, edge outlines that trace shapes in white so they stand out in fog and dark (GPU only), a color vision aid (protan, deutan, tritan), and a hue highlight that keeps one hue vivid and grays out the rest
   - Motion: marks what changed since the previous frame in a tint (color, strength and sensitivity settable), over the live screen, so outside the other lenses only the marks show (GPU only; it keeps a copy of the last captured frame on the GPU while on). It only helps while the view stands still, since any camera movement changes the whole screen, so the marks hide while the view moves: automatically when more than a set share of the lens (30 % by default) changes at once, and, each when chosen, while W, A, S or D or one of up to three chosen keys is held or while the mouse moves; they stay hidden for a set time after that (0 to 1000 ms, 250 ms by default) while the previous frame catches up. A config from before this lens that had the filter's motion highlight on gets the motion lens on the filter's key, shape and size; a profile's own look drops it
@@ -65,7 +65,7 @@ Default hotkeys:
 | Next / previous profile | F7 / F6 |
 | Open settings | F9 |
 | Zoom (hold) | Mouse 5 |
-| Zoom steps 2x / 4x / 8x | unbound |
+| Zoom steps (2x / 4x / 8x unless customized) | unbound |
 | Color inversion (toggle) | unbound |
 | Visibility filter (toggle) | unbound |
 | Motion (toggle) | unbound |
