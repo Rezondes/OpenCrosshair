@@ -233,7 +233,7 @@ impl App {
     fn general_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
         card_full(ui, |ui| {
         ui.label(theme::section_title(t("Profile", "Profil")));
-        egui::Grid::new("general").num_columns(2).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+        theme::form_grid("general").show(ui, |ui| {
             ui.label(t("Name", "Name"));
             ui.text_edit_singleline(&mut c.name);
             ui.end_row();
@@ -372,7 +372,7 @@ fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl Fn
         ui.checkbox(enabled, theme::section_title(title));
         if *enabled {
             ui.add_space(theme::SP_1);
-            egui::Grid::new(id).num_columns(2).spacing([theme::SP_3, theme::SP_2]).show(ui, body);
+            theme::form_grid(id).show(ui, body);
         }
     });
 }

@@ -274,6 +274,12 @@ pub fn card() -> Frame {
     Frame::new().fill(SURFACE).corner_radius(R_CARD).shadow(SHADOW_CARD).inner_margin(Margin::same(SP_3 as i8))
 }
 
+/// Label column plus control column: tight rows inside a card (SP_2 between
+/// rows, SP_3 between label and control).
+pub fn form_grid(id: impl egui::AsIdSalt) -> egui::Grid {
+    egui::Grid::new(id).num_columns(2).spacing([SP_3, SP_2])
+}
+
 pub fn section_title(text: &str) -> RichText {
     RichText::new(text).family(semibold_family()).size(SIZE_SECTION)
 }

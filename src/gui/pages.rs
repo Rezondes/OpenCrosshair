@@ -217,7 +217,7 @@ fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4]) {
 }
 
 fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
-    egui::Grid::new(id).num_columns(2).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+    theme::form_grid(id).show(ui, |ui| {
         ui.label(t("Radius", "Radius"));
         ui.add(egui::Slider::new(&mut lens.radius, config::LENS_RADIUS).suffix(" px"));
         ui.end_row();
