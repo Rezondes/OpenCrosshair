@@ -304,8 +304,10 @@ impl Default for Lens {
     }
 }
 
-/// Everything a key can be bound to. Add a binding here and in `Config::hotkey_mut`;
-/// conflict checks and the key capture then pick it up.
+/// Everything a key can be bound to. A new binding needs: a variant in `ALL`, its slot
+/// in `Config::hotkey_mut` and `Config::hotkeys`, its action in `overlay::hotkeys`,
+/// and a row in the hotkeys page (or a lens card). Key capture and the specificity
+/// rule for shared keys (`input::matches`) then cover it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bind {
     ToggleCrosshair,
@@ -500,23 +502,11 @@ impl Config {
         }
     }
 
-    /// Read-only twin of `hotkey_mut` (the overlay asks every tick, so no clone).
-    /// `every_binding_has_its_own_slot` keeps the two in step.
-    pub fn hotkey(&self, b: Bind) -> Hotkey {
-        let h = &self.hotkeys;
-        match b {
-            Bind::ToggleCrosshair => h.toggle_crosshair,
-            Bind::NextProfile => h.next_profile,
-            Bind::PrevProfile => h.prev_profile,
-            Bind::OpenSettings => h.open_settings,
-            Bind::Zoom => self.zoom.key,
-            Bind::Invert => self.invert.key,
-        }
-    }
-
-    /// Every binding, in `Bind::ALL` order.
+    /// Every binding, in `Bind::ALL` order (the overlay reads this every tick, so
+    /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
-        Bind::ALL.map(|b| self.hotkey(b))
+        let h = &self.hotkeys;
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key]
     }
 
     /// Appends `c` and makes it the active profile.
