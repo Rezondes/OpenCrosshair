@@ -276,10 +276,13 @@ impl App {
     fn image_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
         card_full(ui, |ui| {
         ui.label(theme::section_title(t("Image", "Bild")));
-        ui.label(RichText::new(t(
-            "A PNG drawn under the shapes above (max 256x256 px). Turn off lines, dot and circle to use only the image.",
-            "Ein PNG unter den Formen oben (max. 256x256 px). Linien, Punkt und Kreis ausschalten, um nur das Bild zu nutzen.",
-        )).small().color(theme::TEXT_MUTED));
+        let side = config::MAX_IMAGE_SIDE;
+        let text = format!(
+            "{} {side}x{side} px. {}",
+            t("A PNG drawn under the shapes above, at most", "Ein PNG unter den Formen oben, höchstens"),
+            t("Turn off lines, dot and circle to use only the image.", "Linien, Punkt und Kreis ausschalten, um nur das Bild zu nutzen."),
+        );
+        ui.label(RichText::new(text).small().color(theme::TEXT_MUTED));
         ui.horizontal(|ui| {
             if theme::icon_button(ui, icon::IMAGE, t("Load PNG...", "PNG laden...")).clicked()
                 && let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).pick_file()

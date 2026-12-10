@@ -106,8 +106,10 @@ impl App {
         });
         card_full(ui, |ui| {
             ui.label(theme::section_title(t("Import", "Importieren")));
-            ui.label(RichText::new(t("Paste a share code (OCH1:...) or crosshair JSON. It is added as a new profile.", "Share-Code (OCH1:...) oder Crosshair-JSON einfügen. Er wird als neues Profil angelegt.")).color(theme::TEXT_MUTED));
-            ui.add(egui::TextEdit::multiline(&mut self.import_text).desired_rows(3).desired_width(f32::INFINITY).hint_text("OCH1:..."));
+            let prefix = config::SHARE_PREFIX;
+            let (paste, added) = (t("Paste a share code", "Share-Code"), t("or crosshair JSON. It is added as a new profile.", "oder Crosshair-JSON einfügen. Er wird als neues Profil angelegt."));
+            ui.label(RichText::new(format!("{paste} ({prefix}...) {added}")).color(theme::TEXT_MUTED));
+            ui.add(egui::TextEdit::multiline(&mut self.import_text).desired_rows(3).desired_width(f32::INFINITY).hint_text(format!("{prefix}...")));
             ui.horizontal(|ui| {
                 let ready = !self.import_text.trim().is_empty();
                 let clicked = ui.add_enabled_ui(ready, |ui| theme::primary_button(ui, icon::PASTE, t("Import code", "Code importieren"))).inner.clicked();
