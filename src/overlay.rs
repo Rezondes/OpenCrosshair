@@ -356,7 +356,10 @@ pub fn run(shared: Arc<Shared>) {
         if let Some(exe) = exe {
             fg_exe = exe;
         }
-        let mut monitor_moved = false;
+        // Only copies happen under the lock; rendering, disk and shell calls come after,
+        // so a slow disk or a busy Explorer never stalls the settings window.
+        let mut changed = None;
+        let mut to_save = None;
         let (visible, zoom_on, invert_on, lens_preview, open_settings) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
@@ -365,17 +368,27 @@ pub fn run(shared: Arc<Shared>) {
             }
             if st.revision != seen_rev {
                 seen_rev = st.revision;
-                monitor_moved = st.cfg.monitor != cfg.monitor;
-                cfg = st.cfg.clone();
-                cross = render::crosshair(cfg.crosshair());
-                i18n::set(cfg.language);
-                tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
+                changed = Some(st.cfg.clone());
             }
             if st.changed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) {
-                st.save_if_changed();
+                st.changed_at = None;
+                to_save = Some(st.cfg.clone());
             }
             (st.visible, st.zoom_on, st.invert_on, st.lens_preview && settings_shown, open)
         };
+        let mut monitor_moved = false;
+        if let Some(new) = changed {
+            monitor_moved = new.monitor != cfg.monitor;
+            cfg = new;
+            cross = render::crosshair(cfg.crosshair());
+            i18n::set(cfg.language);
+            tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
+        }
+        if let Some(cfg) = to_save
+            && let Err(e) = cfg.save()
+        {
+            eprintln!("saving config failed: {e}");
+        }
         if open_settings {
             shared.show_settings();
         }
