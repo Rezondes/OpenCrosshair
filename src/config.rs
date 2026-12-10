@@ -404,6 +404,9 @@ pub struct ColorGrade {
     pub highlight_hue: f32,
     /// Hue range in degrees that stays vivid; it fades out over the same range again.
     pub highlight_width: f32,
+    /// Tints pixels that changed since the previous captured frame; GPU path only.
+    /// Useful only while the view stands still.
+    pub motion: bool,
 }
 
 impl ColorGrade {
@@ -419,6 +422,7 @@ impl ColorGrade {
         highlight: false,
         highlight_hue: 0.0,
         highlight_width: 40.0,
+        motion: false,
     };
 
     /// The tested looks, as (English name, German name, grade).

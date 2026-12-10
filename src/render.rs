@@ -315,7 +315,8 @@ fn premultiplied(c: Rgba, coverage: f32) -> [f32; 4] {
 /// Draws the lenses of `p` around the middle pixel of `out`, the CPU twin of the GPU
 /// shader. `cap` is a BGRA screen grab of `cap_size` with the screen center in its
 /// middle pixel. `cross` (from [`crosshair`]) is magnified into the zoom lens like
-/// the screen behind it. Sharpening and edge outlines are left to the GPU.
+/// the screen behind it. Sharpening, edge outlines and the motion highlight are left
+/// to the GPU (the CPU path keeps no previous frame).
 pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, cross: Option<&Pixmap>) {
     let (w, h) = (out.width() as i32, out.height() as i32);
     let (ox, oy) = (w / 2, h / 2);

@@ -381,7 +381,16 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
                     ui.add(egui::Slider::new(&mut g.highlight_width, config::HIGHLIGHT_WIDTH).suffix("°").step_by(1.0));
                     ui.end_row();
                 }
+                ui.label(t("Motion highlight", "Bewegung markieren"));
+                ui.checkbox(&mut g.motion, t("tint what changed since the last frame", "Geändertes seit dem letzten Bild einfärben"));
+                ui.end_row();
             });
+            if g.motion {
+                ui.colored_label(theme::DANGER, t(
+                    "Only works while the view stands still: any camera movement changes the whole screen. Some games and anti-cheat systems may treat such aids as unfair; check their rules first.",
+                    "Wirkt nur, solange die Ansicht stillsteht: jede Kamerabewegung ändert den ganzen Bildschirm. Manche Spiele und Anti-Cheat-Systeme können solche Hilfen als unfair werten; prüfe vorher ihre Regeln.",
+                ));
+            }
             egui::CollapsingHeader::new(t("Fine tuning", "Feinabstimmung")).id_salt("grade_fine").show(ui, |ui| {
                 theme::form_grid("grade").show(ui, |ui| {
                     ui.label(t("Auto contrast", "Auto-Kontrast"));
@@ -401,8 +410,8 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
                 });
             });
             hint(ui, t(
-                "Sharpness and outlines need the GPU path; on the CPU fallback (Remote Desktop) they have no effect. Some games and leagues forbid such filters.",
-                "Schärfe und Konturen brauchen den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirken sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
+                "Sharpness, outlines and the motion highlight need the GPU path; on the CPU fallback (Remote Desktop) they have no effect. Some games and leagues forbid such filters.",
+                "Schärfe, Konturen und Bewegung markieren brauchen den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirken sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
             ));
         });
     });

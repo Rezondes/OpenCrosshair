@@ -23,6 +23,7 @@ use windows::core::*;
 const HLSL: &str = r#"
 Texture2D<float4> screen : register(t0);
 Texture2D<float4> cross : register(t1);
+Texture2D<float4> previous : register(t2); // the frame captured before `screen`, bound only for the motion highlight
 cbuffer P : register(b0) {
     float2 outHalf; float2 srcCenter;
     float2 srcSize; float2 crossSize;
@@ -33,7 +34,7 @@ cbuffer P : register(b0) {
     float4 border[3]; // premultiplied border colors
     float4 vision[3]; // daltonization matrix rows
     float4 highlight; // on, hue, width
-    float4 extra;     // edge outline strength, unused, unused, unused
+    float4 extra;     // edge outline strength, motion highlight on, unused, unused
 };
 static const float3 LUMA = float3(0.299, 0.587, 0.114);
 // The CPU twin adds the same nudge, so a quotient a hair below .5 rounds alike.
@@ -54,10 +55,11 @@ bool inside(float4 l, float2 d) { return l.x > 0.5 && outside(l, d, 1) <= 0; }
 float2 zoomed(float2 d) { return sign(d) * floor(abs(d) / factor + 0.5 + NUDGE); }
 float3 srgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
 // An HDR desktop arrives as linear scRGB; map SDR white to 1 so lenses look as on an SDR screen.
-float3 load(float2 s) {
-    float3 c = screen.Load(int3(clamp(srcCenter + s, 0, srcSize - 1), 0)).rgb;
+float3 loadFrom(Texture2D<float4> t, float2 s) {
+    float3 c = t.Load(int3(clamp(srcCenter + s, 0, srcSize - 1), 0)).rgb;
     return hdrWhite > 0 ? srgb(saturate(c / hdrWhite)) : c;
 }
+float3 load(float2 s) { return loadFrom(screen, s); }
 float3 grade(float3 c) {
     c = saturate((c - levelsLo) / (levelsHi - levelsLo));
     c = pow(saturate((c - 0.5) * contrast + 0.5 + brightness), gamma);
@@ -95,6 +97,11 @@ float3 outline(float3 c, float2 s) {
             g += dot(load(s + float2(x, y)), LUMA) * float2(x * (2 - abs(y)), y * (2 - abs(x)));
     // Auto contrast stretches the image, so the edges are measured on the same scale.
     return lerp(c, 1, saturate(length(g) * 2 / (levelsHi - levelsLo)) * extra.x);
+}
+// Pixels that differ from the previous frame turn magenta, the more the stronger the change.
+float3 motion(float3 c, float2 s) {
+    float3 d = abs(load(s) - loadFrom(previous, s));
+    return lerp(c, float3(1, 0, 1), saturate((max(d.r, max(d.g, d.b)) - 0.03) * 8));
 }
 float4 over(float4 dst, float4 src) { return src + dst * (1 - src.a); }
 // Zoom smoothing. Positions are in screen pixels from the center, a whole number at a pixel center.
@@ -157,6 +164,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             if (sharpness > 0) c = sharpen(c, s);
             c = grade(c);
             if (extra.x > 0) c = outline(c, s);
+            if (extra.y > 0) c = motion(c, s);
         }
         if (inInvert) c = 1 - c;
         px = float4(c, 1);
@@ -235,7 +243,7 @@ impl Constants {
             opacity: p.opacity,
             smoothing: p.zoom.map_or(0.0, |z| z.smoothing as u8 as f32),
             highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
-            extra: [g.edges, 0.0, 0.0, 0.0],
+            extra: [g.edges, g.motion as u8 as f32, 0.0, 0.0],
             ..Default::default()
         };
         let m = crate::render::vision_matrix(g.color_vision);
@@ -366,7 +374,7 @@ impl Renderer {
         Constants::new(p, out, src_center, src_size, self.cross.as_ref().filter(|_| with_cross).map(|c| c.1))
     }
 
-    fn bind(&self, c: &Constants, screen: &ID3D11ShaderResourceView, target: &ID3D11RenderTargetView, size: (u32, u32), ps: &ID3D11PixelShader) {
+    fn bind(&self, c: &Constants, screen: &ID3D11ShaderResourceView, previous: Option<&ID3D11ShaderResourceView>, target: &ID3D11RenderTargetView, size: (u32, u32), ps: &ID3D11PixelShader) {
         unsafe {
             let ctx = &self.ctx;
             ctx.UpdateSubresource(&self.cb, 0, None, c as *const _ as _, 0, 0);
@@ -375,20 +383,20 @@ impl Renderer {
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(ps, None);
-            ctx.PSSetShaderResources(0, Some(&[Some(screen.clone()), self.cross.as_ref().map(|c| c.0.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(screen.clone()), self.cross.as_ref().map(|c| c.0.clone()), previous.cloned()]));
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
             ctx.Draw(3, 0);
         }
     }
 
-    fn draw(&self, c: &Constants, screen: &ID3D11ShaderResourceView, target: &ID3D11RenderTargetView, size: (u32, u32)) {
-        self.bind(c, screen, target, size, &self.ps);
+    fn draw(&self, c: &Constants, screen: &ID3D11ShaderResourceView, previous: Option<&ID3D11ShaderResourceView>, target: &ID3D11RenderTargetView, size: (u32, u32)) {
+        self.bind(c, screen, previous, target, size, &self.ps);
     }
 
     /// Queues this frame's auto-levels samples and returns the oldest queued ones,
     /// if the GPU has them ready.
     fn luma_samples(&mut self, c: &Constants, screen: &ID3D11ShaderResourceView) -> Option<Vec<u8>> {
-        self.bind(c, screen, &self.luma, (LUMA_SIDE, LUMA_SIDE), &self.luma_ps);
+        self.bind(c, screen, None, &self.luma, (LUMA_SIDE, LUMA_SIDE), &self.luma_ps);
         self.frame += 1;
         let n = self.luma_staging.len();
         let (now, last) = (&self.luma_staging[self.frame % n], &self.luma_staging[(self.frame + 1) % n]);
@@ -565,6 +573,10 @@ pub struct GpuLens {
     dup: IDXGIOutputDuplication,
     /// Last captured desktop image; Desktop Duplication only reports changes.
     desktop: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, (i32, i32))>,
+    /// The image captured before `desktop`, kept only while the motion highlight is on.
+    previous: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    /// When `desktop` last got a new image; `previous` differs from it while set.
+    moved: Option<std::time::Instant>,
     /// Top-left of the monitor on the virtual desktop.
     origin: (i32, i32),
     /// The monitor's device name, to look up its SDR white level.
@@ -603,7 +615,7 @@ impl GpuLens {
                         return Err(Error::new(E_NOTIMPL, "rotated monitor"));
                     }
                     let window = Window::new(&renderer.dev, &factory)?;
-                    return Ok(Self { renderer, dup, desktop: None, origin: (r.left, r.top), device, hdr_white: 0.0, window, drawn: None });
+                    return Ok(Self { renderer, dup, desktop: None, previous: None, moved: None, origin: (r.left, r.top), device, hdr_white: 0.0, window, drawn: None });
                 }
             }
             Err(Error::new(E_FAIL, "no output holds the screen center"))
@@ -622,7 +634,7 @@ impl GpuLens {
             let mut res = None;
             match self.dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
                 Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(self.settle_motion()),
                 Err(e) => return Err(e),
             }
             // A frame without a present only moved the mouse pointer.
@@ -642,13 +654,48 @@ impl GpuLens {
                     self.desktop = Some((t, v, (d.Width as i32, d.Height as i32)));
                     self.hdr_white = if d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT { sdr_white(&self.device).unwrap_or(DEFAULT_SDR_WHITE) } else { 0.0 };
                 }
+                if let Some((prev, _)) = &self.previous {
+                    self.renderer.ctx.CopyResource(prev, &self.desktop.as_ref().unwrap().0);
+                    self.moved = Some(std::time::Instant::now());
+                }
                 // Always copied (cheap, on the GPU), so a lens that grows never shows stale pixels.
                 self.renderer.ctx.CopyResource(&self.desktop.as_ref().unwrap().0, &frame);
-                Ok(first || self.changed_inside(&info, region))
+                // With the motion highlight a change anywhere can clear the old marks in the lens.
+                Ok(first || self.previous.is_some() || self.changed_inside(&info, region))
             });
             self.dup.ReleaseFrame()?;
+            if !image && copied.is_ok() {
+                return Ok(self.settle_motion());
+            }
             copied
         }
+    }
+
+    /// Keeps the previous image while the motion highlight is on, else frees it. A new
+    /// one starts as a copy of the current image, so nothing flashes up.
+    fn track_motion(&mut self, on: bool) -> Result<()> {
+        if !on {
+            (self.previous, self.moved) = (None, None);
+        } else if let (None, Some((cur, _, _))) = (&self.previous, &self.desktop) {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { cur.GetDesc(&mut d) };
+            let t = texture(&self.renderer.dev, &d, None)?;
+            unsafe { self.renderer.ctx.CopyResource(&t, cur) };
+            self.previous = Some((t.clone(), shader_view(&self.renderer.dev, &t)?));
+        }
+        Ok(())
+    }
+
+    /// On a screen that stood still for a moment the previous image catches up with the
+    /// current one, so the highlight goes away; true when that needs a redraw.
+    fn settle_motion(&mut self) -> bool {
+        let (Some((prev, _)), Some((cur, _, _)), Some(at)) = (&self.previous, &self.desktop, self.moved) else { return false };
+        if at.elapsed() < std::time::Duration::from_millis(100) {
+            return false;
+        }
+        unsafe { self.renderer.ctx.CopyResource(prev, cur) };
+        self.moved = None;
+        true
     }
 
     /// Whether the frame's dirty or moved rectangles touch `region`; true when unknown.
@@ -686,11 +733,15 @@ impl GpuLens {
         // What the shader reads: the capture area plus the sharpening reach.
         let (hw, hh) = (sizes.cap.0 / 2 + 3, sizes.cap.1 / 2 + 3);
         let region = RECT { left: src_center.0 - hw, top: src_center.1 - hh, right: src_center.0 + hw + 1, bottom: src_center.1 + hh + 1 };
+        self.track_motion(p.filter.is_some() && p.grade.motion)?;
         let fresh = self.update_desktop(WAIT_MS, region)?;
         let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
         let mut c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
         c.hdr_white = self.hdr_white;
+        if self.previous.is_none() {
+            c.extra[1] = 0.0; // nothing to compare with yet
+        }
         // Sampled even when nothing is drawn, so auto contrast settles on a still screen too.
         let samples = if p.filter.is_some() && p.grade.auto_levels { self.renderer.luma_samples(&c, &screen) } else { None };
         let same = self.drawn == Some((c, center, self.renderer.cross_rev));
@@ -698,7 +749,7 @@ impl GpuLens {
             return Ok(samples);
         }
         let target = self.window.place(&self.renderer.dev, center, size)?;
-        self.renderer.draw(&c, &screen, &target, size);
+        self.renderer.draw(&c, &screen, self.previous.as_ref().map(|p| &p.1), &target, size);
         unsafe { self.window.swap.Present(0, DXGI_PRESENT(0)).ok()? };
         self.drawn = Some((c, center, self.renderer.cross_rev));
         Ok(samples)
@@ -728,14 +779,14 @@ mod tests {
 
     /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
     /// With `hdr_white` above 0 the capture is handed over as linear scRGB floats,
-    /// like Desktop Duplication delivers an HDR desktop.
-    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>, hdr_white: f32) -> Vec<u8> {
+    /// like Desktop Duplication delivers an HDR desktop. `prev` is the frame captured before `cap`.
+    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>, hdr_white: f32, prev: Option<&[u8]>) -> Vec<u8> {
         let mut r = Renderer::new(None).expect("WARP device");
         if let Some(c) = cross {
             r.set_crosshair(c).unwrap();
         }
         let (cw, ch) = (cap_size.0 as u32, cap_size.1 as u32);
-        let src = if hdr_white > 0.0 {
+        let upload = |cap: &[u8]| if hdr_white > 0.0 {
             let linear = |v: u8| {
                 let v = v as f32 / 255.0;
                 (if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }) * hdr_white
@@ -746,13 +797,14 @@ mod tests {
         } else {
             texture(&r.dev, &desc_2d((cw, ch), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE), Some((cap, cw * 4))).unwrap()
         };
-        let src_view = shader_view(&r.dev, &src).unwrap();
+        let src_view = shader_view(&r.dev, &upload(cap)).unwrap();
+        let prev_view = prev.map(|p| shader_view(&r.dev, &upload(p)).unwrap());
         let (w, h) = (sizes.out.0 as u32, sizes.out.1 as u32);
         let out_desc = desc_2d((w, h), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
         let out = texture(&r.dev, &out_desc, None).unwrap();
         let mut c = r.constants(p, sizes.out, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
         c.hdr_white = hdr_white;
-        r.draw(&c, &src_view, &target_view(&r.dev, &out).unwrap(), (w, h));
+        r.draw(&c, &src_view, prev_view.as_ref(), &target_view(&r.dev, &out).unwrap(), (w, h));
         let read = texture(&r.dev, &staging(out_desc), None).unwrap();
         unsafe {
             r.ctx.CopyResource(&read, &out);
@@ -774,7 +826,7 @@ mod tests {
         let (cw, ch) = sizes.cap;
         // Left half dark gray, right half light gray.
         let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw <= cw / 2 { [60u8, 60, 60, 255] } else { [180, 180, 180, 255] }).collect();
-        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0);
+        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0, None);
         let at = |x: i32| gpu[(((ch / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize];
         assert_eq!(at(-10), 60, "flat area unchanged");
         assert!(at(1) > 180, "bright side of the edge gets brighter: {}", at(1));
@@ -789,7 +841,7 @@ mod tests {
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
         let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw <= cw / 2 { [60u8, 60, 60, 255] } else { [180, 180, 180, 255] }).collect();
-        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0);
+        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0, None);
         let at = |x: i32| gpu[(((ch / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize];
         assert_eq!((at(-10), at(10)), (60, 180), "flat areas unchanged");
         assert!(at(0) > 60, "dark side of the edge gets outlined: {}", at(0));
@@ -805,12 +857,34 @@ mod tests {
             let sizes = p.sizes((1280, 720));
             let (cw, ch) = sizes.cap;
             let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw > i / cw { [255u8; 4] } else { [0, 0, 0, 255] }).collect();
-            gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0).chunks(4).filter(|px| px[3] == 255 && px[0] != 0 && px[0] != 255).count()
+            gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0, None).chunks(4).filter(|px| px[3] == 255 && px[0] != 0 && px[0] != 255).count()
         };
         assert_eq!(blended(Smoothing::Off), 0, "off: only sharp pixel blocks");
         for s in [Smoothing::SharpBilinear, Smoothing::Bilinear, Smoothing::Bicubic, Smoothing::Fxaa] {
             assert!(blended(s) > 20, "{s:?} blends the edge: {}", blended(s));
         }
+    }
+
+    #[test]
+    fn motion_highlight_marks_only_changed_pixels() {
+        let filter = Lens { radius: 30, border: 0, ..Lens::default() };
+        let grade = ColorGrade { motion: true, ..ColorGrade::NEUTRAL };
+        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0), opacity: 1.0 };
+        let sizes = p.sizes((1280, 720));
+        let (cw, ch) = sizes.cap;
+        let gray = [100u8, 100, 100, 255].repeat((cw * ch) as usize);
+        let mut changed = gray.clone();
+        let mid = (((ch / 2) * cw + cw / 2) * 4) as usize;
+        changed[mid..mid + 3].copy_from_slice(&[250, 250, 250]);
+        let at = |px: &[u8], x: i32| {
+            let i = (((sizes.out.1 / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        let still = gpu_lenses(&gray, sizes.cap, &p, sizes, None, 0.0, Some(&gray));
+        assert_eq!(at(&still, 0), [100, 100, 100], "unchanged frame: no highlight");
+        let moved = gpu_lenses(&changed, sizes.cap, &p, sizes, None, 0.0, Some(&gray));
+        assert_eq!(at(&moved, 0), [255, 0, 255], "changed pixel: highlighted");
+        assert_eq!(at(&moved, 5), [100, 100, 100], "unchanged neighbour stays");
     }
 
     /// Runs the real path on this machine's desktop without ever showing the window.
@@ -859,7 +933,7 @@ mod tests {
         let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
         render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
         for hdr_white in [0.0, 2.5] {
-            let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), hdr_white);
+            let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), hdr_white, None);
             let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(worst <= 2, "largest channel difference {worst} (HDR white {hdr_white})");
         }
@@ -871,7 +945,7 @@ mod tests {
             let p = Pipeline { grade, ..p };
             let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
             render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
-            let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), 0.0);
+            let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), 0.0, None);
             let off = cpu.data().iter().zip(&gpu).filter(|(a, b)| a.abs_diff(**b) > 2).count();
             // A hue exactly between two channel maxima can fall either way; allow a handful.
             assert!(off < cpu.data().len() / 1000, "{off} channels differ for {grade:?}");
