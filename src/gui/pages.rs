@@ -29,6 +29,12 @@ impl App {
             "Alle Lupen sitzen in der Bildschirmmitte. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann gezoomt, der Zoom vergrößert also die beiden anderen mit.",
         ));
         ui.add_space(theme::SP_2);
+        theme::form_grid("fade").show(ui, |ui| {
+            ui.label(t("Fade in and out", "Ein- und Ausblenden"));
+            ui.add(egui::Slider::new(&mut cfg.lens_fade_ms, config::LENS_FADE_MS).suffix(" ms"));
+            ui.end_row();
+        });
+        ui.add_space(theme::SP_2);
         // Side by side when both cards get their full width, stacked otherwise.
         const LENS_CARD: f32 = 420.0;
         let side_by_side = ui.available_width() >= 2.0 * LENS_CARD + theme::SP_4;

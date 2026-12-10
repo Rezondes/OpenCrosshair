@@ -141,6 +141,8 @@ pub struct Pipeline<'a> {
     pub grade: ColorGrade,
     /// Black and white point for `grade.auto_levels`, 0..=1 (see [`levels`]).
     pub levels: (f32, f32),
+    /// Of the whole lens window, for fading in and out.
+    pub opacity: f32,
 }
 
 /// Output and capture rectangles around the screen center, as (width, height).
@@ -364,7 +366,7 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, 
             }
             let i = ((y * w + x) * 4) as usize;
             for k in 0..4 {
-                data[i + k] = (px[k] * 255.0).round() as u8;
+                data[i + k] = (px[k] * p.opacity * 255.0).round() as u8;
             }
         }
     }
@@ -507,7 +509,7 @@ mod tests {
     const SCREEN: (i32, i32) = (1280, 720);
 
     fn pipe<'a>(zoom: Option<&'a Lens>, invert: Option<&'a Lens>, filter: Option<&'a Lens>) -> Pipeline<'a> {
-        Pipeline { zoom, invert, filter, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0) }
+        Pipeline { zoom, invert, filter, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 }
     }
 
     /// Runs the CPU lenses on a gray capture with a white center pixel.

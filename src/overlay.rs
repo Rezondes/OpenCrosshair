@@ -23,6 +23,12 @@ use win::{Capture, LayeredWindow, pump_messages};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
 
+/// Moves the lens opacity toward 1 (`on`) or 0, the whole way taking `ms` milliseconds.
+fn fade_toward(now: f32, on: bool, dt: f32, ms: u32) -> f32 {
+    let step = if ms == 0 { 1.0 } else { dt * 1000.0 / ms as f32 };
+    if on { (now + step).min(1.0) } else { (now - step).max(0.0) }
+}
+
 fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut bool, act: bool) {
     if lens.key.key == 0 {
         // Unbinding a toggled-on lens must not leave it stuck on.
@@ -107,6 +113,10 @@ pub fn run(shared: Arc<Shared>) {
     let mut fg_exe: Option<String> = None;
     let mut in_game = false;
     let mut preview_drawn: Option<(u64, (i32, i32))> = None;
+    // Lens opacity, and the lenses last on, which keep showing while they fade out.
+    let mut fade = 0.0;
+    let mut held: [Option<Lens>; 3] = [None; 3];
+    let mut last_tick = Instant::now();
 
     loop {
         pump_messages();
@@ -174,7 +184,15 @@ pub fn run(shared: Arc<Shared>) {
         let zoom = (zoom_on && lenses_allowed).then_some(&cfg.zoom);
         let invert = (invert_on && lenses_allowed).then_some(&cfg.invert);
         let filter = (filter_on && lenses_allowed).then_some(&cfg.filter);
-        let pipeline = Pipeline { zoom, invert, filter, grade: cfg.grade, levels };
+        let on = Pipeline { zoom, invert, filter, grade: cfg.grade, levels, opacity: 1.0 };
+        fade = fade_toward(fade, !on.is_empty(), last_tick.elapsed().as_secs_f32(), cfg.lens_fade_ms);
+        last_tick = Instant::now();
+        if !on.is_empty() {
+            held = [zoom.copied(), invert.copied(), filter.copied()];
+        } else if fade == 0.0 {
+            held = [None; 3];
+        }
+        let pipeline = Pipeline { zoom: held[0].as_ref(), invert: held[1].as_ref(), filter: held[2].as_ref(), opacity: fade, ..on };
         // While zooming, the lens draws the crosshair magnified instead of this window.
         let cross_in_lens = visible && allowed && zoom.is_some();
         if !visible || !allowed || cross_in_lens {
@@ -276,6 +294,18 @@ pub fn run(shared: Arc<Shared>) {
 mod tests {
     use super::*;
     use crate::config::Crosshair;
+
+    #[test]
+    fn lenses_fade_over_the_set_time() {
+        let mut o = 0.0;
+        for _ in 0..4 {
+            o = fade_toward(o, true, 0.010, 80);
+        }
+        assert!((o - 0.5).abs() < 1e-5, "half way after 40 of 80 ms: {o}");
+        assert_eq!(fade_toward(o, true, 1.0, 80), 1.0, "never past full");
+        assert_eq!(fade_toward(0.3, false, 1.0, 80), 0.0, "never below zero");
+        assert_eq!(fade_toward(0.0, true, 0.001, 0), 1.0, "0 ms switches at once");
+    }
 
     #[test]
     fn game_profile_follows_focus_but_manual_switch_sticks() {

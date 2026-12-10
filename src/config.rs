@@ -42,6 +42,7 @@ pub const GAMMA: RangeInclusive<f32> = 0.3..=3.0;
 pub const SATURATION: RangeInclusive<f32> = 0.0..=3.0;
 pub const SHARPNESS: RangeInclusive<f32> = 0.0..=3.0;
 pub const HIGHLIGHT_WIDTH: RangeInclusive<f32> = 10.0..=120.0;
+pub const LENS_FADE_MS: RangeInclusive<u32> = 0..=300;
 
 fn clamp_to<T: PartialOrd + Copy>(v: T, r: &RangeInclusive<T>) -> T {
     if v < *r.start() {
@@ -482,6 +483,8 @@ pub struct Config {
     pub invert: Lens,
     pub filter: Lens,
     pub grade: ColorGrade,
+    /// How long the lenses take to fade in and out.
+    pub lens_fade_ms: u32,
     pub hotkeys: Hotkeys,
     /// Hide the crosshair from OBS, screenshots and other capture.
     pub hide_from_capture: bool,
@@ -501,6 +504,7 @@ impl Default for Config {
             invert: Lens { radius: 100, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             filter: Lens { shape: LensShape::Rect, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             grade: ColorGrade::default(),
+            lens_fade_ms: 80,
             hotkeys: Hotkeys::default(),
             hide_from_capture: false,
             only_in_games: false,
@@ -622,6 +626,7 @@ impl Config {
         self.invert.sanitize();
         self.filter.sanitize();
         self.grade.sanitize();
+        self.lens_fade_ms = clamp_to(self.lens_fade_ms, &LENS_FADE_MS);
         for b in Bind::ALL {
             clamp_key(self.hotkey_mut(b));
         }

@@ -28,7 +28,7 @@ cbuffer P : register(b0) {
     float2 srcSize; float2 crossSize;
     float factor; float crossExt; float levelsLo; float levelsHi;
     float contrast; float brightness; float gamma; float saturation;
-    float sharpness; float hdrWhite; float2 pad; // hdrWhite: SDR white in scRGB units, 0 for SDR
+    float sharpness; float hdrWhite; float opacity; float pad; // hdrWhite: SDR white in scRGB units, 0 for SDR
     float4 lens[3];   // zoom, invert, filter: shape (0 off, 1 circle, 2 rect), half width, half height, border
     float4 border[3]; // premultiplied border colors
     float4 vision[3]; // daltonization matrix rows
@@ -116,7 +116,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             px = over(px, border[i] * cov);
         }
     }
-    return px;
+    return px * opacity;
 }
 
 // Auto levels: a LUMA_SIDE square grid of screen samples over the filter lens.
@@ -148,7 +148,8 @@ struct Constants {
     saturation: f32,
     sharpness: f32,
     hdr_white: f32,
-    pad: [f32; 2],
+    opacity: f32,
+    pad: f32,
     lens: [[f32; 4]; 3],
     border: [[f32; 4]; 3],
     vision: [[f32; 4]; 3],
@@ -173,6 +174,7 @@ impl Constants {
             gamma: g.gamma,
             saturation: g.saturation,
             sharpness: g.sharpness,
+            opacity: p.opacity,
             highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
             ..Default::default()
         };
@@ -706,7 +708,7 @@ mod tests {
     fn sharpening_leaves_a_flat_area_alone_and_lifts_an_edge() {
         let filter = Lens { radius: 30, border: 0, ..Lens::default() };
         let grade = ColorGrade { sharpness: 1.2, ..ColorGrade::NEUTRAL };
-        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0) };
+        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
         // Left half dark gray, right half light gray.
@@ -734,7 +736,7 @@ mod tests {
         let mut samples = 0;
         for i in 0..40 {
             cfg.zoom.radius = if i < 20 { 150 } else { 600 };
-            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, ..cfg.grade }, levels: (0.0, 1.0) };
+            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };
             let t = std::time::Instant::now();
             if lens.frame(center, &p, p.sizes((640, 360)), true).expect("frame").is_some() {
                 samples += 1;
@@ -754,7 +756,7 @@ mod tests {
         cfg.filter = Lens { radius: 90, border: 1, ..cfg.filter };
         cfg.filter.shape = LensShape::Circle;
         let grade = ColorGrade { auto_levels: true, contrast: 1.3, brightness: 0.05, gamma: 1.35, saturation: 1.4, ..ColorGrade::NEUTRAL };
-        let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), grade, levels: (0.1, 0.8) };
+        let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), grade, levels: (0.1, 0.8), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
         // Deterministic noise, so every lookup lands on a distinct color.
