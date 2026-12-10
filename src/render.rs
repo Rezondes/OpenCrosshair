@@ -179,10 +179,11 @@ pub fn prefer_inverted(now_inverted: bool, main: f32, bg: f32) -> bool {
 /// Animated layers redraw at most this often, about 30 times a second.
 pub const ANIMATION_FRAME: Duration = Duration::from_millis(33);
 
-/// The wait before the next animation frame after one that took `cost` to draw. A slow
-/// frame (a huge crosshair: up to about 0.4 s) waits four times its cost, so animation
-/// takes at most about a fifth of the thread drawing it: the overlay thread also polls
-/// the hotkeys, the settings window must stay responsive.
+/// The wait before the next animation frame after one that took `cost` to draw.
+/// `MAX_FRAME_PIXELS` keeps a frame to a few milliseconds; a slow one anyway (a busy
+/// machine) waits four times its cost, so animation takes at most about a fifth of the
+/// thread drawing it: the overlay thread also polls the hotkeys, the settings window
+/// must stay responsive.
 pub fn animation_gap(cost: Duration) -> Duration {
     ANIMATION_FRAME.max(cost * 4)
 }
@@ -207,8 +208,10 @@ pub fn crosshair_at(c: &Crosshair, t_ms: u64) -> Pixmap {
     draw_layers(&mut pm, c, cx, cy);
     // Opacity on the finished layer, so outline and fill do not show through each other.
     if c.opacity < 1.0 {
+        // A table: the texture can hold millions of bytes, and this runs for every frame.
+        let faded: [u8; 256] = std::array::from_fn(|v| (v as f32 * c.opacity).round() as u8);
         for b in pm.data_mut() {
-            *b = (*b as f32 * c.opacity).round() as u8;
+            *b = faded[*b as usize];
         }
     }
     pm
@@ -755,6 +758,62 @@ mod tests {
     fn slow_animation_frames_wait_longer() {
         assert_eq!(animation_gap(Duration::from_millis(1)), ANIMATION_FRAME, "at most about 30 a second");
         assert_eq!(animation_gap(Duration::from_millis(100)), Duration::from_millis(400));
+    }
+
+    /// Frame times of the largest crosshairs that still play, and a typical one; run once
+    /// in release: `cargo test --release animation_frame_times -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, run in release"]
+    fn animation_frame_times() {
+        use crate::config::{Animation, ImageLayer, Keyframe, Layer, MAX_FRAME_PIXELS, PixelArt};
+        let key = |at_ms, rotation| Keyframe { at_ms, offset_x: 150, offset_y: -150, rotation, scale: 2.0, opacity: 0.7 };
+        let spin = Animation { length_ms: 1000, ease: true, keyframes: vec![key(0, 0.0), key(500, 45.0)] };
+        let mut noise = Pixmap::new(256, 256).unwrap();
+        for (i, b) in noise.data_mut().iter_mut().enumerate() {
+            *b = (i * 7919 % 251) as u8 | 3;
+        }
+        let image = ImageLayer::from_png(&noise.encode_png().unwrap()).unwrap();
+        let cells = PixelArt { width: 32, height: 32, pixel: 8, ..PixelArt::default() };
+        let shapes = [
+            Shape::Cross { length: 100, thickness: 50, gap: 100 },
+            Shape::Ring { radius: 100, thickness: 50 },
+            Shape::Rect { width: 200, height: 200 },
+            Shape::Pixels(cells),
+            Shape::Dot { size: 6 },
+        ];
+        let mut worst = Duration::ZERO;
+        for shape in shapes {
+            for count in [1, 16] {
+                let l = Layer { shape: shape.clone(), offset_x: 150, offset_y: 150, rotation: 10.0, opacity: 0.8, animation: Some(spin.clone()), ..Layer::default() };
+                let mut c = Crosshair { rotation: 7.0, opacity: 0.6, image: ImageLayer { scale: 4.0, ..image.clone() }, layers: vec![l; count], ..Crosshair::default() };
+                (c.lines.length, c.lines.gap, c.lines.thickness) = (200, 200, 50);
+                // Shrunk, then thinned out, until it plays: about the largest of its kind that does.
+                while !c.animated() && !c.layers.is_empty() {
+                    for s in (10..=60).rev() {
+                        c.scale = s as f32 / 20.0;
+                        c.image.scale = (s as f32 / 15.0).min(4.0);
+                        c.sanitize();
+                        if c.animated() {
+                            break;
+                        }
+                    }
+                    if !c.animated() {
+                        c.layers.pop();
+                    }
+                }
+                let started = std::time::Instant::now();
+                let side = (0..5).map(|i| crosshair_at(&c, i * 100).width()).max().unwrap();
+                let frame = started.elapsed() / 5;
+                println!("{count} x {} ({} shown): {frame:?} per frame, side {side}, {} px, plays {}", shape.kind_name(), c.layers.len(), c.frame_pixels(), c.animated());
+                if c.animated() {
+                    worst = worst.max(frame);
+                }
+            }
+        }
+        let typical = Crosshair { image, layers: vec![Layer { shape: Shape::Dot { size: 6 }, offset_x: 20, animation: Some(Animation::default()), ..Layer::default() }], ..Crosshair::default() };
+        let started = std::time::Instant::now();
+        (0..20).for_each(|i| drop(crosshair_at(&typical, i * 50)));
+        println!("typical, 256 px image: {:?} per frame, {} px; worst that plays: {worst:?}, budget {MAX_FRAME_PIXELS} px", started.elapsed() / 20, typical.frame_pixels());
     }
 
     #[test]

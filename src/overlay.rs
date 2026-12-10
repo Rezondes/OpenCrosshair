@@ -159,7 +159,8 @@ pub fn run(shared: Arc<Shared>) {
             c = c.inverted_colors();
         }
         c.lines.gap += spread;
-        render::crosshair_at(&c, t_ms)
+        // One too big to play holds its first pose, also when the spread redraws it.
+        render::crosshair_at(&c, if cfg.crosshair().animated() { t_ms } else { 0 })
     };
     let mut cfg = Config::default();
     let mut drawn: Option<(u64, (i32, i32))> = None;
@@ -291,7 +292,7 @@ pub fn run(shared: Arc<Shared>) {
         }
         // Animated layers: while one shows, redrawn at the pace of `animation_gap` and only
         // when a pose changed, the zoom lens texture with it. Otherwise the loop stays idle.
-        if visible && allowed && cfg.crosshair().animated() && anim_drawn.as_ref().is_none_or(|(due, _)| Instant::now() >= *due) {
+        if visible && allowed && anim_drawn.as_ref().is_none_or(|(due, _)| Instant::now() >= *due) && cfg.crosshair().animated() {
             let t = anim_ms();
             let shown = cfg.crosshair().at(t);
             let started = Instant::now();

@@ -69,6 +69,10 @@ pub const LAYER_OFFSET: RangeInclusive<i32> = -150..=150;
 pub const GRID_SIDE: RangeInclusive<u32> = 1..=32;
 pub const PIXEL_SIZE: RangeInclusive<u32> = 1..=8;
 pub const MAX_KEYFRAMES: usize = 16;
+/// Pixels an animated crosshair may draw per frame (see [`Crosshair::frame_pixels`]), so
+/// a frame of any crosshair that plays takes a few milliseconds: the overlay thread also
+/// polls the hotkeys. Typical animated crosshairs draw well under a tenth of it.
+pub const MAX_FRAME_PIXELS: u64 = 1_000_000;
 pub const LOOP_MS: RangeInclusive<u32> = 100..=10_000;
 /// Added to the layer's offset and rotation, times its sizes.
 pub const KEY_OFFSET: RangeInclusive<i32> = -150..=150;
@@ -1151,9 +1155,25 @@ impl Crosshair {
         c
     }
 
-    /// Whether a shown layer moves: one with at least two keyframes.
+    /// Whether a shown layer moves: one with at least two keyframes, in a crosshair small
+    /// enough to redraw for every frame (see [`MAX_FRAME_PIXELS`]). A bigger one holds its
+    /// first pose; its values stay as they are.
     pub fn animated(&self) -> bool {
-        self.layers.iter().any(|l| l.visible && l.animation.as_ref().is_some_and(|a| a.keyframes.len() > 1))
+        self.layers.iter().any(|l| l.visible && l.animation.as_ref().is_some_and(|a| a.keyframes.len() > 1)) && self.frame_pixels() <= MAX_FRAME_PIXELS
+    }
+
+    /// Pixels one frame draws: the whole texture, and each shown layer's own pixmap in
+    /// its largest pose. Measured on the scaled crosshair, so it gives the same before
+    /// and after [`Crosshair::scaled`].
+    pub fn frame_pixels(&self) -> u64 {
+        let c = self.scaled();
+        let square = |ext: u32| (2 * ext as u64 + 1).pow(2);
+        let layer = |l: &Layer| {
+            let keys = l.animation.iter().flat_map(|a| &a.keyframes).map(|k| l.shape_reach_at(k.scale));
+            let reach = keys.chain([l.shape_reach()]).max().unwrap_or(0);
+            square((reach as f32 * 1.42).ceil() as u32 + 2)
+        };
+        square(c.extent() as u32) + c.layers.iter().filter(|l| l.visible).map(layer).sum::<u64>()
     }
 
     /// The crosshair as shown `t_ms` into its layer animations, the animations resolved.
@@ -1620,6 +1640,7 @@ mod tests {
         assert_eq!((l.outline.thickness, l.name.chars().count()), (*OUTLINE.end(), 32));
         assert!(c.reach() as f32 * c.scale <= MAX_SCALED_REACH + 0.5, "scale capped: {}", c.scale);
         assert!(c.reach() as f32 <= MAX_SCALED_REACH, "a layer at every limit fits unscaled");
+        assert!(!c.animated(), "too big to redraw for every frame: {} px", c.frame_pixels());
     }
 
     #[test]
@@ -1687,6 +1708,23 @@ mod tests {
         assert_eq!(c.layers[0].offset_x, 3, "the stored layer keeps its values");
         let hidden = Crosshair { layers: vec![Layer { visible: false, ..c.layers[0].clone() }], ..c.clone() };
         assert!(!hidden.animated(), "a hidden layer does not redraw anything");
+    }
+
+    #[test]
+    fn only_a_crosshair_quick_to_redraw_plays() {
+        let pulse = Layer { shape: Shape::Dot { size: 6 }, animation: Some(Animation::default()), ..Layer::default() };
+        let mut c = Crosshair { layers: vec![pulse; MAX_LAYERS], ..Crosshair::default() };
+        c.sanitize();
+        assert!(c.animated() && c.frame_pixels() * 10 < MAX_FRAME_PIXELS, "small pulsing layers play: {}", c.frame_pixels());
+        // As large as sanitize allows: it holds its first pose and keeps every value.
+        c.scale = *SCALE.end();
+        (c.lines.length, c.lines.gap) = (*LINE_LENGTH.end(), *LINE_GAP.end());
+        c.sanitize();
+        let kept = c.clone();
+        assert!(!c.animated() && c.frame_pixels() > MAX_FRAME_PIXELS);
+        c.sanitize();
+        assert_eq!(c, kept);
+        assert_eq!(c.frame_pixels(), c.scaled().frame_pixels(), "the same verdict as drawn");
     }
 
     #[test]
