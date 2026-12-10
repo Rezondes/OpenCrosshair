@@ -6,6 +6,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 
 - Crosshair editor with live preview: lines (length, thickness, gap, T-style), center dot (square or circle), circle, outlines, colors, opacity, rotation, offset
 - Adaptive color: the crosshair switches to its inverted colors where they stand out more, e.g. black instead of white against the sky
+- Hide while aiming (per profile): the crosshair disappears while the right mouse button is held; the lenses stay on
 - Custom image crosshairs: load a PNG (up to 256x256 px), scale it, combine it with the shapes
 - Templates: Classic, Small precise, Red dot, Cross + dot, T-shape, X, Circle dot, Sniper, Shotgun
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu

@@ -195,6 +195,8 @@ pub fn run(shared: Arc<Shared>) {
             cross_win.raise();
         }
 
+        // Aiming hides the crosshair, also the one inside the zoom lens; the lenses stay.
+        let visible = visible && !(cfg.crosshair().hide_while_aiming && input::aiming());
         // "Only in games" still shows the crosshair while it is being edited.
         let allowed = !cfg.only_in_games || in_game || settings_focused;
         let lenses_allowed = !cfg.only_in_games || in_game;

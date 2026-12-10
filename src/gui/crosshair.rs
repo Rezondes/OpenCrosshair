@@ -252,6 +252,12 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
         ));
         ui.checkbox(&mut c.adaptive_color, t("invert against bright or dark backgrounds", "vor hellem oder dunklem Hintergrund invertieren"));
         ui.end_row();
+        ui.label(t("While aiming", "Beim Zielen")).on_hover_text(t(
+            "Hides the crosshair while the right mouse button is held, e.g. when the game shows its own scope. Lenses stay on.",
+            "Blendet das Crosshair aus, solange die rechte Maustaste gedrückt ist, z. B. wenn das Spiel ein eigenes Visier zeigt. Lupen bleiben an.",
+        ));
+        ui.checkbox(&mut c.hide_while_aiming, t("hide while the right mouse button is held", "ausblenden, solange die rechte Maustaste gedrückt ist"));
+        ui.end_row();
         ui.label(t("Rotation", "Drehung"));
         ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));
         ui.end_row();

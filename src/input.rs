@@ -20,6 +20,11 @@ fn down(vk: u32) -> bool {
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
 }
 
+/// Right mouse button held: aiming down sights in most shooters.
+pub fn aiming() -> bool {
+    down(0x02)
+}
+
 fn is_modifier(vk: u32) -> bool {
     SIDED_MODIFIERS.contains(&vk) || matches!(vk, 0x10..=0x12 | 0x5B | 0x5C)
 }

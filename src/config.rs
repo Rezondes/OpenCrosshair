@@ -229,6 +229,8 @@ pub struct Crosshair {
     pub game: String,
     /// Switch to the inverted colors where they stand out more against the background.
     pub adaptive_color: bool,
+    /// Hide the crosshair while the right mouse button is held (aiming down sights).
+    pub hide_while_aiming: bool,
     /// This profile's own lens look; `None` uses the global one. Not shared.
     pub lenses: Option<LensLook>,
 }
@@ -247,6 +249,7 @@ impl Default for Crosshair {
             image: ImageLayer::default(),
             game: String::new(),
             adaptive_color: false,
+            hide_while_aiming: false,
             lenses: None,
         }
     }
