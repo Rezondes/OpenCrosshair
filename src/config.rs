@@ -18,6 +18,8 @@ pub const SHARE_PREFIX: &str = "OCH1:";
 const MAX_LEN: u32 = 200;
 const MAX_THICK: u32 = 50;
 const MAX_RADIUS: u32 = 2000;
+/// Largest reach of a scaled crosshair, a little above the biggest unscaled one.
+const MAX_SCALED_REACH: f32 = 1000.0;
 
 // Ranges shared by `sanitize` and the editor's sliders. They must match: an egui
 // slider clamps the value it draws, so a wider sanitize range would let merely
@@ -702,16 +704,27 @@ impl Crosshair {
             Some(size) => img.size = size,
             None => *img = ImageLayer::default(),
         }
+        // Scale may only enlarge a crosshair up to about the reach an unscaled one can have,
+        // so a hostile share code cannot blow up the texture.
+        let reach = self.reach() as f32;
+        if reach * self.scale > MAX_SCALED_REACH {
+            self.scale = (MAX_SCALED_REACH / reach).max(1.0).min(self.scale);
+        }
     }
 
-    /// Half the side of a square that holds the whole crosshair, offset included.
-    pub fn extent(&self) -> i32 {
+    /// Distance from the center to the farthest drawn pixel at scale 1, without rotation or offset.
+    fn reach(&self) -> u32 {
         let lines = self.lines.gap + self.lines.length + self.lines.thickness + self.lines.outline.width();
         let ring = self.ring.radius + self.ring.thickness + self.ring.outline.width();
         let dot = self.dot.size + self.dot.outline.width();
         let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
+        lines.max(ring).max(dot).max(image)
+    }
+
+    /// Half the side of a square that holds the whole crosshair, offset included.
+    pub fn extent(&self) -> i32 {
         // Rotation can push a corner out by up to sqrt(2).
-        let r = (lines.max(ring).max(dot).max(image) as f32 * self.scale * 1.42).ceil() as i32 + 2;
+        let r = (self.reach() as f32 * self.scale * 1.42).ceil() as i32 + 2;
         r + self.offset_x.abs().max(self.offset_y.abs())
     }
 
@@ -1025,6 +1038,18 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn scale_cannot_blow_up_a_huge_crosshair() {
+        let mut c = Crosshair { scale: 3.0, ..Crosshair::default() };
+        (c.lines.gap, c.lines.length, c.lines.thickness) = (MAX_LEN, MAX_LEN, MAX_THICK);
+        c.sanitize();
+        assert!(c.scale < 3.0, "scale capped: {}", c.scale);
+        assert!(c.reach() as f32 * c.scale <= MAX_SCALED_REACH + 0.5);
+        let mut small = Crosshair { scale: 3.0, ..Crosshair::default() };
+        small.sanitize();
+        assert_eq!(small.scale, 3.0, "a normal crosshair keeps its scale");
     }
 
     #[test]
