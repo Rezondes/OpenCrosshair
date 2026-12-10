@@ -66,6 +66,16 @@ fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut b
     }
 }
 
+/// Whether the player aims now, for `Crosshair::hide_while_aiming`. Hold: while the aim key
+/// is `held`. Toggle: each press flips it, and `reset` ends it first (profile changed,
+/// crosshair hidden by its hotkey, another program in front), so it never sticks.
+fn aim_toward(aiming: bool, mode: KeyMode, held: bool, pressed: bool, reset: bool) -> bool {
+    match mode {
+        KeyMode::Hold => held,
+        KeyMode::Toggle => (aiming && !reset) != pressed,
+    }
+}
+
 /// Applies hotkeys to the state. Returns true if the settings window should open.
 fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     let h = st.cfg.hotkeys;
@@ -194,6 +204,8 @@ pub fn run(shared: Arc<Shared>) {
     let mut motion_paused: Option<Instant> = None;
     // The magnification shown, gliding toward the configured one; None while no zoom lens shows.
     let mut zoom_shown: Option<f32> = None;
+    // Aiming, toggled by the aim key in toggle mode (see aim_toward). Display only.
+    let mut aiming = false;
     let mut last_tick = Instant::now();
 
     loop {
@@ -232,8 +244,10 @@ pub fn run(shared: Arc<Shared>) {
             (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.motion_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched)
         };
         let mut monitor_moved = false;
+        let mut profile_changed = false;
         if let Some(new) = changed {
             monitor_moved = new.monitor != cfg.monitor;
+            profile_changed = new.active != cfg.active;
             cfg = new;
             may_spread = cfg.crosshair().frame_pixels() <= crate::config::MAX_FRAME_PIXELS;
             if !cfg.crosshair().adaptive() {
@@ -283,7 +297,11 @@ pub fn run(shared: Arc<Shared>) {
         // The crosshair hotkey hides the sonar too, aiming does not.
         let sonar_shown = visible && listener.is_some();
         // Aiming hides the crosshair, also the one inside the zoom lens; the lenses stay.
-        let visible = visible && !(cfg.crosshair().hide_while_aiming && input::aiming());
+        let (aim, hides) = (cfg.hotkeys.aim, cfg.crosshair().hide_while_aiming);
+        let meant = input::matches(&aim, &cfg.hotkeys(), input::Mods::now());
+        let reset = profile_changed || exe_changed || !visible || !hides || aim.key == 0;
+        aiming = aim_toward(aiming, cfg.hotkeys.aim_mode, meant && keys.is_down(aim.key), meant && keys.went_down(aim.key), reset);
+        let visible = visible && !(hides && aiming);
         // "Only in games" still shows the crosshair while it is being edited.
         let allowed = !cfg.only_in_games || in_game || settings_focused;
         let lenses_allowed = !cfg.only_in_games || in_game;
@@ -573,6 +591,20 @@ mod tests {
             s = glide_toward(s, 0.0, 0.004, SPREAD_EASE_MS);
         }
         assert_eq!(s, 0.0, "fully closed again, so the overlay stops redrawing");
+    }
+
+    #[test]
+    fn aim_holds_or_toggles_and_a_reset_ends_a_toggle() {
+        use KeyMode::{Hold, Toggle};
+        assert!(aim_toward(false, Hold, true, true, false), "hold: aiming while held");
+        assert!(!aim_toward(true, Hold, false, false, false), "hold: not once released");
+        let mut a = aim_toward(false, Toggle, true, true, false);
+        assert!(a, "toggle: a press starts aiming");
+        a = aim_toward(a, Toggle, false, false, false);
+        assert!(a, "toggle: stays after the release");
+        assert!(!aim_toward(a, Toggle, true, true, false), "toggle: the next press ends it");
+        assert!(!aim_toward(a, Toggle, false, false, true), "a reset ends it");
+        assert!(aim_toward(a, Toggle, true, true, true), "a press in the reset tick starts afresh");
     }
 
     #[test]

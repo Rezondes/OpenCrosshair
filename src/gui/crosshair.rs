@@ -1,9 +1,9 @@
 //! Crosshair editor and its preview.
 
 use super::{App, card_full, slider};
-use crate::config::{self, Config, Crosshair, DotShape, ImageLayer, Outline, Rgba};
+use crate::config::{self, Config, Crosshair, DotShape, Hotkeys, ImageLayer, KeyMode, Outline, Rgba};
 use crate::i18n::t;
-use crate::render;
+use crate::{input, render};
 use crate::theme::{self, icon};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, vec2};
 use std::time::{Duration, Instant};
@@ -100,13 +100,14 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                     // Leave a lane for the scroll bar so it never sits on a card edge.
                     let lane = ui.available_width() - theme::SP_3;
+                    let keys = cfg.hotkeys;
                     let c = &mut cfg.profiles[active];
                     if two_columns {
                         let col = (lane - theme::SP_4) / 2.0;
                         ui.horizontal_top(|ui| {
                             ui.vertical(|ui| {
                                 ui.set_width(col);
-                                profile_editor(ui, c);
+                                profile_editor(ui, c, &keys);
                                 size_and_position_editor(ui, c);
                                 lines_editor(ui, c);
                             });
@@ -120,7 +121,7 @@ impl App {
                         });
                     } else {
                         ui.set_max_width(lane);
-                        profile_editor(ui, c);
+                        profile_editor(ui, c, &keys);
                         size_and_position_editor(ui, c);
                         lines_editor(ui, c);
                         dot_and_ring_editor(ui, c);
@@ -278,7 +279,7 @@ fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl Fn
     });
 }
 
-fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
+fn profile_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
     card_full(ui, |ui| {
     ui.label(theme::section_title(t("Profile", "Profil")));
     theme::form_grid("profile").show(ui, |ui| {
@@ -303,10 +304,15 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
         ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
         ui.end_row();
         ui.label(t("While aiming", "Beim Zielen")).on_hover_text(t(
-            "Hides the crosshair while the right mouse button is held, e.g. when the game shows its own scope. Lenses stay on.",
-            "Blendet das Crosshair aus, solange die rechte Maustaste gedrückt ist, z. B. wenn das Spiel ein eigenes Visier zeigt. Lupen bleiben an.",
+            "Hides the crosshair while aiming, e.g. when the game shows its own scope. Lenses stay on. The aim key and whether it is held or toggled are set on the Hotkeys tab, the same for all profiles.",
+            "Blendet das Crosshair beim Zielen aus, z. B. wenn das Spiel ein eigenes Visier zeigt. Lupen bleiben an. Die Zielen-Taste und ob sie gehalten oder umgeschaltet wird, stehen im Tab Hotkeys, für alle Profile gleich.",
         ));
-        ui.checkbox(&mut c.hide_while_aiming, t("hide while the right mouse button is held", "ausblenden, solange die rechte Maustaste gedrückt ist"));
+        let how = match keys.aim_mode {
+            KeyMode::Hold => t("held", "gehalten"),
+            KeyMode::Toggle => t("toggles", "umgeschaltet"),
+        };
+        let label = format!("{} ({} {how})", t("hide", "ausblenden"), input::hotkey_name(&keys.aim));
+        ui.checkbox(&mut c.hide_while_aiming, label);
         ui.end_row();
     });
     });

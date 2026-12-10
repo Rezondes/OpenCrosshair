@@ -6,7 +6,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 
 - Crosshair editor with live preview: lines (length, thickness, gap, T-style), center dot (square or circle), circle, outlines, colors, opacity, rotation, offset, and a scale (0.5x to 3x) that sizes the whole crosshair at once (lines, dot, circle, outlines, image); scale, rotation and offset sit together under "Size and position"
 - Adaptive colors: each color of the lines, dot, circle, layers and their outlines can follow the background behind the crosshair ("Adaptive" next to its color picker): the background's opposite hue, dark over a bright background and light over a dark one (lightness 0.2 or 0.8, full saturation, gray over a gray or nearly black or white one), keeping the picked color's transparency; an adaptive outline takes the opposite lightness, so it still frames its part. Margins keep it from flickering, e.g. a blue sky gives dark orange
-- Hide while aiming (per profile): the crosshair disappears while the right mouse button is held; the lenses stay on
+- Hide while aiming (per profile): the crosshair disappears while aiming; the lenses stay on. The aim key (right mouse button by default, any key or combo) and its mode are global, on the Hotkeys tab: hold (aiming while held) or toggle (each press starts or ends aiming; switching profiles, hiding the crosshair by its hotkey or another program coming to the front ends it, so it never sticks)
 - Movement feedback (per profile, off by default): the lines spread apart by a set number of pixels while moving (W, A, S, D) or firing (left mouse button) and ease back within about 100 ms when released; either trigger can be turned off. The keys are fixed, not bindable. The zoom lens shows the spread too; the editor preview does not. A crosshair too big to redraw quickly (the same limit as for animations) does not spread
 - Custom image crosshairs: load a PNG (up to 256x256 px), scale it, combine it with the shapes
 - Layers (up to 16 per profile): extra crosses, dots, circles, rectangles and pixel art drawn over the lines, dot, circle and image, each with its own name, color, outline, offset (up to 150 px), rotation and opacity. They scale and turn with the whole crosshair, can be hidden, reordered, duplicated and deleted, and are part of share codes (older codes load without layers)
@@ -70,6 +70,7 @@ Default hotkeys:
 | Color inversion (toggle) | unbound |
 | Visibility filter (toggle) | unbound |
 | Motion (toggle) | unbound |
+| Aim, for "Hide while aiming" (hold) | Mouse Right |
 
 Hotkeys are read by polling, so the program in front still receives the key. They also work in the settings window, except while typing in one of its text fields. A key without modifiers fires regardless of held modifiers, so a plain zoom key works while sprinting with Shift.
 

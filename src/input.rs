@@ -20,11 +20,6 @@ fn down(vk: u32) -> bool {
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
 }
 
-/// Right mouse button held: aiming down sights in most shooters.
-pub fn aiming() -> bool {
-    down(0x02)
-}
-
 /// W, A, S or D held: the usual movement keys. Fixed, not bindable.
 pub fn moving() -> bool {
     [0x57, 0x41, 0x53, 0x44].into_iter().any(down)

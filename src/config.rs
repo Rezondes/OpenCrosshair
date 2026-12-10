@@ -711,7 +711,7 @@ pub struct Crosshair {
     /// this into each color's own `adaptive` flag and clears it; never written.
     #[serde(skip_serializing)]
     pub adaptive_color: bool,
-    /// Hide the crosshair while the right mouse button is held (aiming down sights).
+    /// Hide the crosshair while aiming: the aim key (`Hotkeys::aim`) held, or toggled on.
     pub hide_while_aiming: bool,
     pub spread: Spread,
     /// This profile's own lens look; `None` uses the global one. Not shared.
@@ -1026,10 +1026,12 @@ pub enum Bind {
     MotionPause(u8),
     /// Lets the wheel zoom while held (`Hotkeys::zoom_wheel_hold`); no action of its own.
     ZoomWheelHold,
+    /// Aiming, for `Crosshair::hide_while_aiming` (`Hotkeys::aim`).
+    Aim,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 13] = [
+    pub const ALL: [Bind; 14] = [
         Bind::ToggleCrosshair,
         Bind::NextProfile,
         Bind::PrevProfile,
@@ -1043,6 +1045,7 @@ impl Bind {
         Bind::MotionPause(1),
         Bind::MotionPause(2),
         Bind::ZoomWheelHold,
+        Bind::Aim,
     ];
 }
 
@@ -1138,6 +1141,11 @@ pub struct Hotkeys {
     /// While bound, the wheel zooms only while this is held; otherwise the program in
     /// front gets the wheel. No action of its own.
     pub zoom_wheel_hold: Hotkey,
+    /// Aiming down sights, for `Crosshair::hide_while_aiming`. Global like every key; whether
+    /// it hides the crosshair is up to each profile.
+    pub aim: Hotkey,
+    /// Hold: aiming while the aim key is held. Toggle: each press starts or ends aiming.
+    pub aim_mode: KeyMode,
 }
 
 impl Default for Hotkeys {
@@ -1149,6 +1157,8 @@ impl Default for Hotkeys {
             open_settings: Hotkey::new(0x78),    // F9
             zoom_step: Hotkey::default(),
             zoom_wheel_hold: Hotkey::default(),
+            aim: Hotkey::new(0x02), // Mouse Right
+            aim_mode: KeyMode::Hold,
         }
     }
 }
@@ -1517,6 +1527,7 @@ impl Config {
             Bind::ZoomStep => &mut h.zoom_step,
             Bind::MotionPause(i) => &mut self.motion_pause.keys[i as usize],
             Bind::ZoomWheelHold => &mut h.zoom_wheel_hold,
+            Bind::Aim => &mut h.aim,
         }
     }
 
@@ -1524,7 +1535,7 @@ impl Config {
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
         let (h, p) = (&self.hotkeys, &self.motion_pause.keys);
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold]
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold, h.aim]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -2023,6 +2034,7 @@ mod tests {
         assert_eq!(cfg.motion.key.key, 0x41 + 7);
         assert_eq!(cfg.motion_pause.keys.map(|k| k.key), [0x41 + 9, 0x41 + 10, 0x41 + 11]);
         assert_eq!(cfg.hotkeys.zoom_wheel_hold.key, 0x41 + 12);
+        assert_eq!(cfg.hotkeys.aim.key, 0x41 + 13);
     }
 
     #[test]
@@ -2090,6 +2102,7 @@ mod tests {
         let cfg: Config = serde_json::from_str(r#"{"hotkeys":{"toggle_crosshair":119},"zoom":{"key":{"key":6,"shift":true}}}"#).unwrap();
         assert_eq!(cfg.hotkeys.toggle_crosshair, Hotkey::new(0x77));
         assert_eq!(cfg.zoom.key, Hotkey { key: 6, shift: true, ..Hotkey::default() });
+        assert_eq!((cfg.hotkeys.aim, cfg.hotkeys.aim_mode), (Hotkey::new(0x02), KeyMode::Hold), "aim key from before it was bindable");
     }
 
     #[test]

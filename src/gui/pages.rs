@@ -171,7 +171,18 @@ impl App {
                 ] {
                     self.key_button(ui, label, b, cfg.hotkey_mut(b));
                 }
+                self.key_button(ui, t("Aim", "Zielen"), Bind::Aim, &mut cfg.hotkeys.aim);
+                ui.label(t("Aim key mode", "Zielen-Modus"));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut cfg.hotkeys.aim_mode, KeyMode::Hold, t("Hold", "Halten"));
+                    ui.selectable_value(&mut cfg.hotkeys.aim_mode, KeyMode::Toggle, t("Toggle", "Umschalten"));
+                });
+                ui.end_row();
             });
+            hint(ui, t(
+                "Aim hides the crosshair in profiles with \"Hide while aiming\" on. Toggle: each press starts or ends aiming; switching profiles, hiding the crosshair or another program coming to the front ends it.",
+                "Zielen blendet das Crosshair in Profilen mit \"Beim Zielen ausblenden\" aus. Umschalten: jeder Druck beginnt oder beendet das Zielen; ein Profilwechsel, das Ausblenden des Crosshairs oder ein anderes Programm im Vordergrund beendet es.",
+            ));
         });
     }
 
