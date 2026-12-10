@@ -163,6 +163,8 @@ pub fn run(shared: Arc<Shared>) {
         render::crosshair_at(&c, if cfg.crosshair().animated() { t_ms } else { 0 })
     };
     let mut cfg = Config::default();
+    // A crosshair too big to redraw quickly does not spread either (see MAX_FRAME_PIXELS).
+    let mut may_spread = true;
     let mut drawn: Option<(u64, (i32, i32))> = None;
     let mut center = (0, 0);
     let mut max_half = (0, 0);
@@ -223,6 +225,7 @@ pub fn run(shared: Arc<Shared>) {
         if let Some(new) = changed {
             monitor_moved = new.monitor != cfg.monitor;
             cfg = new;
+            may_spread = cfg.crosshair().frame_pixels() <= crate::config::MAX_FRAME_PIXELS;
             inverted &= cfg.crosshair().adaptive_color;
             cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
@@ -283,7 +286,8 @@ pub fn run(shared: Arc<Shared>) {
         last_tick = Instant::now();
         // The lines spread while moving or firing; redrawn only when a whole pixel changes,
         // the zoom lens texture with it.
-        spread = glide_toward(spread, cfg.crosshair().spread.target(input::moving(), input::firing()), dt, SPREAD_EASE_MS);
+        let target = if may_spread { cfg.crosshair().spread.target(input::moving(), input::firing()) } else { 0.0 };
+        spread = glide_toward(spread, target, dt, SPREAD_EASE_MS);
         if spread.round() as u32 != spread_drawn {
             spread_drawn = spread.round() as u32;
             cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
