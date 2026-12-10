@@ -28,7 +28,7 @@ cbuffer P : register(b0) {
     float2 srcSize; float2 crossSize;
     float factor; float crossExt; float levelsLo; float levelsHi;
     float contrast; float brightness; float gamma; float saturation;
-    float sharpness; float3 pad;
+    float sharpness; float hdrWhite; float2 pad; // hdrWhite: SDR white in scRGB units, 0 for SDR
     float4 lens[3];   // zoom, invert, filter: shape (0 off, 1 circle, 2 rect), half width, half height, border
     float4 border[3]; // premultiplied border colors
 };
@@ -49,7 +49,12 @@ float outside(float4 l, float2 d, float scale) {
 }
 bool inside(float4 l, float2 d) { return l.x > 0.5 && outside(l, d, 1) <= 0; }
 float2 zoomed(float2 d) { return sign(d) * floor(abs(d) / factor + 0.5 + NUDGE); }
-float3 load(float2 s) { return screen.Load(int3(clamp(srcCenter + s, 0, srcSize - 1), 0)).rgb; }
+float3 srgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
+// An HDR desktop arrives as linear scRGB; map SDR white to 1 so lenses look as on an SDR screen.
+float3 load(float2 s) {
+    float3 c = screen.Load(int3(clamp(srcCenter + s, 0, srcSize - 1), 0)).rgb;
+    return hdrWhite > 0 ? srgb(saturate(c / hdrWhite)) : c;
+}
 float3 grade(float3 c) {
     c = saturate((c - levelsLo) / (levelsHi - levelsLo));
     c = pow(saturate((c - 0.5) * contrast + 0.5 + brightness), gamma);
@@ -124,7 +129,8 @@ struct Constants {
     gamma: f32,
     saturation: f32,
     sharpness: f32,
-    pad: [f32; 3],
+    hdr_white: f32,
+    pad: [f32; 2],
     lens: [[f32; 4]; 3],
     border: [[f32; 4]; 3],
 }
@@ -316,6 +322,44 @@ impl Renderer {
     }
 }
 
+/// Windows' default SDR brightness on an HDR desktop (200 nits), in scRGB units of 80 nits.
+const DEFAULT_SDR_WHITE: f32 = 2.5;
+
+/// The "SDR content brightness" Windows uses for the monitor named `device`
+/// (`\\.\DISPLAY1`), in scRGB units: SDR white is drawn at this value on an HDR desktop.
+fn sdr_white(device: &[u16; 32]) -> Option<f32> {
+    use windows::Win32::Devices::Display::*;
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).ok().ok()?;
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).ok().ok()?;
+        for path in &paths[..np as usize] {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            source.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: path.sourceInfo.adapterId,
+                id: path.sourceInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0 || source.viewGdiDeviceName != *device {
+                continue;
+            }
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
+            white.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            };
+            // 1000 means 80 nits, which is scRGB 1.0.
+            return (DisplayConfigGetDeviceInfo(&mut white.header) == 0).then(|| white.SDRWhiteLevel as f32 / 1000.0);
+        }
+        None
+    }
+}
+
 /// Longest wait for a screen change per frame: hotkeys are polled between frames.
 const WAIT_MS: u32 = 8;
 
@@ -438,6 +482,10 @@ pub struct GpuLens {
     desktop: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, (i32, i32))>,
     /// Top-left of the monitor on the virtual desktop.
     origin: (i32, i32),
+    /// The monitor's device name, to look up its SDR white level.
+    device: [u16; 32],
+    /// SDR white of an HDR desktop in scRGB units; 0 while the desktop is SDR.
+    hdr_white: f32,
     window: Window,
     /// What the window shows now, to skip redrawing an unchanged lens.
     drawn: Option<(Constants, (i32, i32), u64)>,
@@ -457,13 +505,20 @@ impl GpuLens {
                         continue;
                     }
                     let renderer = Renderer::new(Some(&adapter))?;
-                    let dup = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&renderer.dev)?;
+                    // DuplicateOutput fails on an HDR desktop; DuplicateOutput1 hands it over as FP16,
+                    // but needs per-monitor DPI awareness and Windows 10 1703.
+                    let formats = [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
+                    let dup = match output.cast::<IDXGIOutput5>().and_then(|o5| o5.DuplicateOutput1(&renderer.dev, 0, &formats)) {
+                        Ok(d) => d,
+                        Err(_) => output.cast::<IDXGIOutput1>()?.DuplicateOutput(&renderer.dev)?,
+                    };
+                    let device = output.GetDesc()?.DeviceName;
                     // ponytail: rotated monitors take the CPU path; map the texture per rotation if anyone needs it.
                     if dup.GetDesc().Rotation != DXGI_MODE_ROTATION_IDENTITY {
                         return Err(Error::new(E_NOTIMPL, "rotated monitor"));
                     }
                     let window = Window::new(&renderer.dev, &factory)?;
-                    return Ok(Self { renderer, dup, desktop: None, origin: (r.left, r.top), window, drawn: None });
+                    return Ok(Self { renderer, dup, desktop: None, origin: (r.left, r.top), device, hdr_white: 0.0, window, drawn: None });
                 }
             }
             Err(Error::new(E_FAIL, "no output holds the screen center"))
@@ -500,6 +555,7 @@ impl GpuLens {
                     let t = texture(&self.renderer.dev, &desc, None)?;
                     let v = shader_view(&self.renderer.dev, &t)?;
                     self.desktop = Some((t, v, (d.Width as i32, d.Height as i32)));
+                    self.hdr_white = if d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT { sdr_white(&self.device).unwrap_or(DEFAULT_SDR_WHITE) } else { 0.0 };
                 }
                 // Always copied (cheap, on the GPU), so a lens that grows never shows stale pixels.
                 self.renderer.ctx.CopyResource(&self.desktop.as_ref().unwrap().0, &frame);
@@ -548,7 +604,8 @@ impl GpuLens {
         let fresh = self.update_desktop(WAIT_MS, region)?;
         let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
-        let c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
+        let mut c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
+        c.hdr_white = self.hdr_white;
         let same = self.drawn == Some((c, center, self.renderer.cross_rev));
         if !fresh && same && self.window.shown {
             return Ok(None);
@@ -584,18 +641,31 @@ mod tests {
     use crate::render;
 
     /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
-    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>) -> Vec<u8> {
+    /// With `hdr_white` above 0 the capture is handed over as linear scRGB floats,
+    /// like Desktop Duplication delivers an HDR desktop.
+    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>, hdr_white: f32) -> Vec<u8> {
         let mut r = Renderer::new(None).expect("WARP device");
         if let Some(c) = cross {
             r.set_crosshair(c).unwrap();
         }
         let (cw, ch) = (cap_size.0 as u32, cap_size.1 as u32);
-        let src = texture(&r.dev, &desc_2d((cw, ch), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE), Some((cap, cw * 4))).unwrap();
+        let src = if hdr_white > 0.0 {
+            let linear = |v: u8| {
+                let v = v as f32 / 255.0;
+                (if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }) * hdr_white
+            };
+            let floats: Vec<f32> = cap.chunks(4).flat_map(|p| [linear(p[2]), linear(p[1]), linear(p[0]), 1.0]).collect();
+            let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
+            texture(&r.dev, &desc_2d((cw, ch), DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE), Some((&bytes, cw * 16))).unwrap()
+        } else {
+            texture(&r.dev, &desc_2d((cw, ch), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE), Some((cap, cw * 4))).unwrap()
+        };
         let src_view = shader_view(&r.dev, &src).unwrap();
         let (w, h) = (sizes.out.0 as u32, sizes.out.1 as u32);
         let out_desc = desc_2d((w, h), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
         let out = texture(&r.dev, &out_desc, None).unwrap();
-        let c = r.constants(p, sizes.out, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
+        let mut c = r.constants(p, sizes.out, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
+        c.hdr_white = hdr_white;
         r.draw(&c, &src_view, &target_view(&r.dev, &out).unwrap(), (w, h));
         let read = texture(&r.dev, &staging(out_desc), None).unwrap();
         unsafe {
@@ -618,7 +688,7 @@ mod tests {
         let (cw, ch) = sizes.cap;
         // Left half dark gray, right half light gray.
         let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw <= cw / 2 { [60u8, 60, 60, 255] } else { [180, 180, 180, 255] }).collect();
-        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None);
+        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0);
         let at = |x: i32| gpu[(((ch / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize];
         assert_eq!(at(-10), 60, "flat area unchanged");
         assert!(at(1) > 180, "bright side of the edge gets brighter: {}", at(1));
@@ -629,6 +699,8 @@ mod tests {
     #[test]
     #[ignore = "needs a desktop with Desktop Duplication"]
     fn desktop_duplication_runs_hidden() {
+        // As main() does; DuplicateOutput1 requires it.
+        unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).unwrap() };
         let (center, _) = crate::system::monitor_bounds("");
         let t = std::time::Instant::now();
         let mut lens = GpuLens::new(center).expect("GPU lens");
@@ -668,8 +740,10 @@ mod tests {
 
         let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
         render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
-        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross));
-        let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-        assert!(worst <= 2, "largest channel difference {worst}");
+        for hdr_white in [0.0, 2.5] {
+            let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), hdr_white);
+            let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 2, "largest channel difference {worst} (HDR white {hdr_white})");
+        }
     }
 }
