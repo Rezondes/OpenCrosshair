@@ -393,6 +393,17 @@ impl App {
                     ui.colored_label(theme::DANGER, t("No profile has a game yet (Crosshair tab, \"Games\").", "Noch kein Profil hat ein Spiel (Tab Crosshair, \"Spiele\")."));
                 }
                 ui.checkbox(&mut cfg.profile_toast, t("Show the profile name briefly when the profile changes by hotkey, tray or game", "Profilnamen kurz anzeigen, wenn das Profil per Hotkey, Tray oder Spiel wechselt"));
+                if cfg.profile_toast {
+                    ui.horizontal(|ui| {
+                        ui.add_space(theme::SP_4);
+                        ui.label(t("for", "für"));
+                        let ms = egui::Slider::new(&mut cfg.profile_toast_ms, config::PROFILE_TOAST_MS)
+                            .step_by(100.0)
+                            .custom_formatter(|v, _| format!("{:.1} s", v / 1000.0).replace('.', t(".", ",")))
+                            .custom_parser(|s| s.trim().trim_end_matches('s').trim().replace(',', ".").parse::<f64>().ok().map(|v| (v * 1000.0).round()));
+                        ui.add(ms).on_hover_text(t("Fading out included.", "Ausblenden eingerechnet."));
+                    });
+                }
                 ui.checkbox(&mut cfg.hide_from_capture, t("Hide crosshair from recordings and screenshots (OBS, Game Bar)", "Crosshair in Aufnahmen und Screenshots ausblenden (OBS, Game Bar)"));
             });
             ui.end_row();

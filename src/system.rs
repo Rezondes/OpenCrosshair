@@ -72,6 +72,17 @@ pub fn monitor_bounds(name: &str) -> ((i32, i32), (i32, i32)) {
     })
 }
 
+/// The DPI of the monitor at screen point `at` (or the nearest one); 96 if Windows cannot say.
+pub fn dpi_at(at: (i32, i32)) -> u32 {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let (mut x, mut y) = (0, 0);
+    let hmon = unsafe { MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST) };
+    if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut x, &mut y) } < 0 || x == 0 {
+        return 96;
+    }
+    x
+}
+
 /// File name of the program owning the foreground window, lowercase (`cs2.exe`).
 pub fn foreground_exe() -> Option<String> {
     let mut pid = 0;

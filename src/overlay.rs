@@ -22,7 +22,6 @@ use tiny_skia::Pixmap;
 use gpu::GpuLens;
 use win::{Capture, LayeredWindow, TextPainter, pump_messages};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
 
 /// Moves the lens opacity toward 1 (`on`) or 0, the whole way taking `ms` milliseconds.
@@ -44,12 +43,13 @@ fn glide_toward(now: f32, to: f32, dt: f32, ms: u32) -> f32 {
     if (to - next).abs() < 0.005 { to } else { next }
 }
 
-/// Opacity of the profile toast at `age`: full, then fading out; `None` once gone.
-fn toast_opacity(age: Duration) -> Option<f32> {
-    const HOLD: f32 = 0.7;
-    const FADE: f32 = 0.3;
+/// Opacity of the profile toast at `age` when it shows `total_ms` in all: full, then
+/// fading out over the last 0.3 s; `None` once gone.
+fn toast_opacity(age: Duration, total_ms: u32) -> Option<f32> {
+    let total = total_ms as f32 / 1000.0;
+    let fade = total.min(0.3);
     let s = age.as_secs_f32();
-    (s < HOLD + FADE).then(|| ((HOLD + FADE - s) / FADE).min(1.0))
+    (s < total).then(|| ((total - s) / fade).min(1.0))
 }
 
 /// Whether a lens shows. `latched`: switched on by a press in toggle mode or by the settings
@@ -188,6 +188,8 @@ pub fn run(shared: Arc<Shared>) {
     toast_win.exclude_from_capture(true);
     let mut text = TextPainter::new();
     let mut toast: Option<(Pixmap, Instant)> = None;
+    // A switch whose name is to show, painted once the monitor it goes on is known.
+    let mut toast_due = false;
     let mut toast_drawn: Option<f32> = None;
     // Sonar arcs in their own window, so the zoom lens never magnifies them; hidden from
     // capture whenever the crosshair is. The system audio is read only while it is on.
@@ -346,11 +348,7 @@ pub fn run(shared: Arc<Shared>) {
                 l.set_sensitivity(cfg.sonar.sensitivity);
             }
             // A switch made in the settings window shows there already.
-            if switched && cfg.profile_toast && !cfg.crosshair().name.is_empty() {
-                let height = (22 * unsafe { GetDpiForSystem() } / 96) as i32;
-                toast = text.paint(&cfg.crosshair().name, height).map(|pm| (pm, Instant::now()));
-                toast_drawn = None;
-            }
+            toast_due |= switched && cfg.profile_toast && !cfg.crosshair().name.is_empty();
         }
         // Debounced: a slider drag saves once it settles, not on every frame.
         shared.save_pending(Duration::from_millis(500));
@@ -466,8 +464,14 @@ pub fn run(shared: Arc<Shared>) {
             drawn = Some((seen_rev, center));
         }
 
+        // Sized for the monitor the overlay is on, now that a move has happened.
+        if std::mem::take(&mut toast_due) {
+            let height = (22 * system::dpi_at(center) / 96) as i32;
+            toast = text.paint(&cfg.crosshair().name, height).map(|pm| (pm, Instant::now()));
+            toast_drawn = None;
+        }
         // Redrawn only while it fades, hidden once gone.
-        match toast.as_ref().and_then(|(pm, at)| Some((pm, toast_opacity(at.elapsed())?))) {
+        match toast.as_ref().and_then(|(pm, at)| Some((pm, toast_opacity(at.elapsed(), cfg.profile_toast_ms)?))) {
             Some((pm, a)) if toast_drawn != Some(a) => {
                 let mut faded = pm.clone();
                 faded.data_mut().iter_mut().for_each(|b| *b = (*b as f32 * a) as u8);
@@ -723,11 +727,15 @@ mod tests {
 
     #[test]
     fn toast_holds_then_fades_then_goes() {
-        let at = |ms| toast_opacity(Duration::from_millis(ms));
-        assert_eq!(at(0), Some(1.0));
-        assert_eq!(at(600), Some(1.0));
-        assert!(at(850).is_some_and(|a| (a - 0.5).abs() < 1e-3), "half way through the fade");
-        assert_eq!(at(1000), None);
+        let at = |ms, total| toast_opacity(Duration::from_millis(ms), total);
+        assert_eq!(at(0, 1000), Some(1.0));
+        assert_eq!(at(600, 1000), Some(1.0));
+        assert!(at(850, 1000).is_some_and(|a| (a - 0.5).abs() < 1e-3), "half way through the fade");
+        assert_eq!(at(1000, 1000), None);
+        assert_eq!(at(4000, 5000), Some(1.0), "longer: holds longer");
+        assert!(at(4850, 5000).is_some_and(|a| (a - 0.5).abs() < 1e-3), "the fade stays 0.3 s");
+        assert_eq!(at(0, 200), Some(1.0));
+        assert!(at(100, 200).is_some_and(|a| (a - 0.5).abs() < 1e-3), "shorter than the fade: fades all along");
     }
 
     #[test]

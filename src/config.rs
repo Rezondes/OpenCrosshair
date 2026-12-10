@@ -52,6 +52,8 @@ pub const SHARPNESS: RangeInclusive<f32> = 0.0..=3.0;
 pub const EDGES: RangeInclusive<f32> = 0.0..=1.0;
 pub const HIGHLIGHT_WIDTH: RangeInclusive<f32> = 10.0..=120.0;
 pub const LENS_FADE_MS: RangeInclusive<u32> = 0..=300;
+/// How long the profile name shows after a switch, fade included.
+pub const PROFILE_TOAST_MS: RangeInclusive<u32> = 500..=5000;
 /// Sonar, in percent and pixels. Kept small, since the arcs redraw while they fade.
 pub const SONAR_SENSITIVITY: RangeInclusive<u32> = 1..=100;
 pub const SONAR_RADIUS: RangeInclusive<u32> = 20..=300;
@@ -1286,6 +1288,8 @@ pub struct Config {
     pub only_in_games: bool,
     /// Show the profile name for a moment when a hotkey, the tray or a game switches profiles.
     pub profile_toast: bool,
+    /// How long that name shows, fade included ([`PROFILE_TOAST_MS`]).
+    pub profile_toast_ms: u32,
     /// Where to go once no game from a profile is in front any more, after a game switched
     /// profiles: `None` back to the profile before the game, else this profile.
     pub after_game: Option<usize>,
@@ -1314,6 +1318,7 @@ impl Default for Config {
             hide_from_capture: false,
             only_in_games: false,
             profile_toast: true,
+            profile_toast_ms: 1000,
             after_game: None,
             sonar: Sonar::default(),
             monitor: String::new(),
@@ -1596,6 +1601,7 @@ impl Config {
         p.share = clamp_to(p.share, &MOTION_SHARE);
         p.hold_ms = clamp_to(p.hold_ms, &MOTION_HOLD_MS);
         self.lens_fade_ms = clamp_to(self.lens_fade_ms, &LENS_FADE_MS);
+        self.profile_toast_ms = clamp_to(self.profile_toast_ms, &PROFILE_TOAST_MS);
         let s = &mut self.sonar;
         s.sensitivity = clamp_to(s.sensitivity, &SONAR_SENSITIVITY);
         s.radius = clamp_to(s.radius, &SONAR_RADIUS);
@@ -2129,9 +2135,12 @@ mod tests {
 
         let sonar = Sonar { sensitivity: *SONAR_SENSITIVITY.end(), radius: *SONAR_RADIUS.end(), size: *SONAR_SIZE.end(), ..Sonar::default() };
         let motion_pause = MotionPause { share: *MOTION_SHARE.end(), hold_ms: *MOTION_HOLD_MS.end(), ..MotionPause::default() };
-        let mut cfg = Config { sonar: sonar.clone(), motion_pause, ..Config::default() };
+        let mut cfg = Config { sonar: sonar.clone(), motion_pause, profile_toast_ms: *PROFILE_TOAST_MS.end(), ..Config::default() };
         cfg.sanitize();
-        assert_eq!((cfg.sonar, cfg.motion_pause), (sonar, motion_pause));
+        assert_eq!((cfg.sonar.clone(), cfg.motion_pause, cfg.profile_toast_ms), (sonar, motion_pause, *PROFILE_TOAST_MS.end()));
+        cfg.profile_toast_ms = *PROFILE_TOAST_MS.start();
+        cfg.sanitize();
+        assert_eq!(cfg.profile_toast_ms, *PROFILE_TOAST_MS.start());
     }
 
     #[test]
