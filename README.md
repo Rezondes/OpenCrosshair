@@ -111,8 +111,8 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 |---|---|
 | `src/main.rs` | Startup, single instance, settings window launch |
 | `src/config.rs` | Settings as a whole, load/save, the ranges every value is clamped to (`sanitize` guards imports and config files) |
-| `src/config/crosshair.rs` | One crosshair: lines, dot, ring, image, spread, scale and drawn size, adaptive colors, templates |
-| `src/config/layer.rs` | Layers, pixel art and keyframe animation |
+| `src/config/crosshair.rs` | One crosshair: lines, dot, ring, image, spread, scale and drawn size, adaptive colors, templates; `Drawn`, the scaled copy the renderer draws, in plain pixels and never stored |
+| `src/config/layer.rs` | Layers, pixel art and keyframe animation; `DrawnLayer`, a layer as drawn |
 | `src/config/lens.rs` | Lens shapes and sizes, zoom steps, filter color grade, motion pause |
 | `src/config/hotkey.rs` | Keys, every binding and where it is stored |
 | `src/config/sonar.rs` | Sonar settings |

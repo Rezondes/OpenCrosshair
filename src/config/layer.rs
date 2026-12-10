@@ -228,21 +228,38 @@ impl Default for Layer {
     }
 }
 
-impl Layer {
+/// A layer as drawn, see [`Drawn`]: sizes and offsets in whole screen pixels.
+#[derive(Clone, PartialEq, Debug)]
+pub struct DrawnLayer {
+    pub visible: bool,
+    pub shape: Shape,
+    pub color: Rgba,
+    pub outline: DrawnOutline,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub rotation: f32,
+    pub opacity: f32,
+    /// Keyframe offsets in screen pixels too; [`Drawn::at`] resolves it.
+    pub animation: Option<Animation>,
+}
+
+impl DrawnLayer {
     /// Cross, dot and circle as a crosshair with only that part on, centered and
     /// unturned, so they draw and measure exactly like the lines, dot and ring.
-    pub fn part(&self) -> Option<Crosshair> {
-        let off = Crosshair { lines: Lines { enabled: false, ..Lines::default() }, ..Crosshair::default() };
-        let (color, adaptive, outline) = (self.color, self.adaptive, self.outline);
+    pub fn part(&self) -> Option<Drawn> {
+        let mut c = Crosshair::default().drawn(1.0);
+        c.lines.enabled = false;
+        let (color, outline) = (self.color, self.outline);
         match self.shape {
-            Shape::Cross { length, thickness, gap } => Some(Crosshair { lines: Lines { enabled: true, length, thickness, gap, t_style: false, color, adaptive, outline }, ..off }),
-            Shape::Dot { size } => Some(Crosshair { dot: Dot { enabled: true, size, shape: DotShape::Circle, color, adaptive, outline }, ..off }),
-            Shape::Ring { radius, thickness } => Some(Crosshair { ring: Ring { enabled: true, radius, thickness, color, adaptive, outline }, ..off }),
-            Shape::Rect { .. } | Shape::Pixels(_) => None,
+            Shape::Cross { length, thickness, gap } => c.lines = DrawnLines { enabled: true, length, thickness, gap, t_style: false, color, outline },
+            Shape::Dot { size } => c.dot = DrawnDot { enabled: true, size, shape: DotShape::Circle, color, outline },
+            Shape::Ring { radius, thickness } => c.ring = DrawnRing { enabled: true, radius, thickness, color, outline },
+            Shape::Rect { .. } | Shape::Pixels(_) => return None,
         }
+        Some(c)
     }
 
-    /// Distance from the layer's center to its farthest pixel at scale 1, unturned.
+    /// Distance from the layer's center to its farthest pixel, unturned.
     pub fn shape_reach(&self) -> u32 {
         match &self.shape {
             Shape::Rect { width, height } => (*width).max(*height).div_ceil(2) + self.outline.width(),
@@ -251,7 +268,7 @@ impl Layer {
         }
     }
 
-    /// Distance from the crosshair center to the layer's farthest pixel at scale 1,
+    /// Distance from the crosshair center to the layer's farthest pixel,
     /// unturned, in any pose: every pose lies between two keyframes, so the largest
     /// keyframe covers it, and the pixmap keeps its size while the layer moves.
     pub(super) fn reach(&self) -> u32 {
@@ -276,7 +293,7 @@ impl Layer {
             Shape::Pixels(a) => Shape::Pixels(PixelArt { cells: String::new(), ..*a }),
             other => other.clone(),
         };
-        let mut l = Layer { shape, outline: self.outline, ..Layer::default() };
+        let mut l = DrawnLayer { shape, animation: None, ..*self };
         l.scale_sizes(s);
         l.shape_reach()
     }
@@ -302,6 +319,35 @@ impl Layer {
             Shape::Pixels(a) => px(&mut a.pixel, 1),
         }
         px(&mut self.outline.thickness, 1);
+    }
+}
+
+impl Layer {
+    /// The layer as drawn at `s` times its size, offsets too, see [`Crosshair::scaled`].
+    pub(super) fn drawn(&self, s: f32) -> DrawnLayer {
+        let o = self.outline;
+        let mut l = DrawnLayer {
+            visible: self.visible,
+            shape: self.shape.clone(),
+            color: self.color,
+            outline: DrawnOutline { enabled: o.enabled, thickness: o.thickness, color: o.color },
+            offset_x: self.offset_x,
+            offset_y: self.offset_y,
+            rotation: self.rotation,
+            opacity: self.opacity,
+            animation: self.animation.clone(),
+        };
+        if s != 1.0 {
+            l.scale_sizes(s);
+            let shift = |v: &mut i32| *v = (*v as f32 * s).round() as i32;
+            shift(&mut l.offset_x);
+            shift(&mut l.offset_y);
+            for k in l.animation.iter_mut().flat_map(|a| a.keyframes.iter_mut()) {
+                shift(&mut k.offset_x);
+                shift(&mut k.offset_y);
+            }
+        }
+        l
     }
 
     pub(super) fn sanitize(&mut self) {
@@ -457,7 +503,7 @@ mod tests {
         let shown = c.at(500);
         let l = &shown.layers[0];
         assert_eq!((l.offset_x, l.rotation, l.opacity, &l.shape), (23, 100.0, 0.4, &Shape::Rect { width: 8, height: 4 }));
-        assert!(l.animation.is_none() && shown.layers[1] == still && !shown.animated());
+        assert!(l.animation.is_none() && shown.layers[1] == still.drawn(1.0));
         assert_eq!(c.layers[0].offset_x, 3, "the stored layer keeps its values");
         let hidden = Crosshair { layers: vec![Layer { visible: false, ..c.layers[0].clone() }].into(), ..c.clone() };
         assert!(!hidden.animated(), "a hidden layer does not redraw anything");

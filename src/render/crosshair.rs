@@ -2,7 +2,7 @@
 //! pace of animated layers.
 
 use super::*;
-use crate::config::{Crosshair, DotShape, Layer, Outline, Shape};
+use crate::config::{Crosshair, DotShape, Drawn, DrawnLayer, DrawnOutline, Shape};
 use std::time::Duration;
 use tiny_skia::{ColorU8, FilterQuality, FillRule, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
@@ -16,7 +16,7 @@ fn parity_offset(width: u32) -> f32 {
 /// The lines pick it (they are the part where a soft edge shows most), then the dot,
 /// then the image. A dot of the other parity gets soft edges instead of an off-center
 /// position. Otherwise the pixel corner: the true screen center on even resolutions.
-fn origin_offset(c: &Crosshair) -> f32 {
+fn origin_offset(c: &Drawn) -> f32 {
     if c.lines.visible() {
         parity_offset(c.lines.thickness)
     } else if c.dot.enabled {
@@ -32,12 +32,12 @@ fn grow(r: [f32; 4], by: f32) -> Option<Rect> {
     Rect::from_ltrb(r[0] - by, r[1] - by, r[2] + by, r[3] + by)
 }
 
-fn outline_width(o: &Outline) -> Option<f32> {
+fn outline_width(o: &DrawnOutline) -> Option<f32> {
     (o.width() > 0).then_some(o.width() as f32)
 }
 
 /// Draws `c` with its center on pixel (`cx`, `cy`), ignoring `c.offset_*` and `c.opacity`.
-fn draw(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
+fn draw(pm: &mut Pixmap, c: &Drawn, cx: i32, cy: i32) {
     let o = origin_offset(c);
     let at = Transform::from_rotate(c.rotation).post_translate(cx as f32 + o, cy as f32 + o);
 
@@ -94,7 +94,7 @@ fn draw(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
 }
 
 /// The custom PNG, centered on pixel (`cx`, `cy`), under the vector parts.
-fn draw_image(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
+fn draw_image(pm: &mut Pixmap, c: &Drawn, cx: i32, cy: i32) {
     // `sanitize` has checked the header size, so decoding cannot allocate much.
     let Some(img) = (c.image.size.0 > 0).then(|| c.image.bytes()).flatten().and_then(|b| Pixmap::decode_png(&b).ok()) else {
         return;
@@ -110,7 +110,7 @@ fn draw_image(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
 
 /// The layers over the rest, first to last, each drawn alone (see [`layer`]) and laid
 /// on at its offset, which turns with the crosshair, with its own opacity.
-fn draw_layers(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
+fn draw_layers(pm: &mut Pixmap, c: &Drawn, cx: i32, cy: i32) {
     let (sin, cos) = c.rotation.to_radians().sin_cos();
     for l in c.layers.iter().filter(|l| l.visible && l.opacity > 0.0) {
         let alone = layer(l, c.rotation);
@@ -125,10 +125,10 @@ fn draw_layers(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
 
 /// Layer `l` alone, turned `turn` degrees more, around the middle pixel of an odd-sided
 /// pixmap that just holds it.
-fn layer(l: &Layer, turn: f32) -> Pixmap {
+fn layer(l: &DrawnLayer, turn: f32) -> Pixmap {
     let rotation = (l.rotation + turn).rem_euclid(360.0);
     if let Some(part) = l.part() {
-        return crosshair(&Crosshair { rotation, ..part });
+        return drawn_at(&Drawn { rotation, ..part }, 0);
     }
     let ext = (l.shape_reach() as f32 * 1.42).ceil() as i32 + 2;
     let mut pm = Pixmap::new(2 * ext as u32 + 1, 2 * ext as u32 + 1).expect("layer sizes are clamped");
@@ -240,16 +240,21 @@ pub fn animation_gap(cost: Duration) -> Duration {
     ANIMATION_FRAME.max(cost * 4)
 }
 
-/// Square pixmap of odd side `2 * extent + 1` of `c` at its scale; the screen center
-/// maps to its middle pixel. Animated layers show their pose at the loop start.
+/// [`crosshair_at`] with animated layers in their pose at the loop start.
+#[cfg(test)]
 pub fn crosshair(c: &Crosshair) -> Pixmap {
     crosshair_at(c, 0)
 }
 
-/// [`crosshair`] `t_ms` into its layer animations. The side covers every pose, so it
-/// stays the same while the layers move.
+/// Square pixmap of odd side `2 * extent + 1` of `c` at its scale, `t_ms` into its layer
+/// animations; the screen center maps to its middle pixel. The side covers every pose,
+/// so it stays the same while the layers move.
 pub fn crosshair_at(c: &Crosshair, t_ms: u64) -> Pixmap {
-    let c = &c.scaled();
+    drawn_at(&c.scaled(), t_ms)
+}
+
+/// [`crosshair_at`] of a crosshair already drawn (see [`Crosshair::scaled`]).
+pub fn drawn_at(c: &Drawn, t_ms: u64) -> Pixmap {
     let ext = c.extent();
     let c = &c.at(t_ms);
     let side = (2 * ext + 1) as u32;
@@ -273,7 +278,7 @@ pub fn crosshair_at(c: &Crosshair, t_ms: u64) -> Pixmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GridSide, Scale};
+    use crate::config::{GridSide, Outline, Scale};
 
     #[test]
     fn crosshair_center_and_arms() {
@@ -499,6 +504,83 @@ mod tests {
         let started = std::time::Instant::now();
         (0..20).for_each(|i| drop(crosshair_at(&typical, i * 50)));
         println!("typical, 256 px image: {:?} per frame, {} px; worst that plays: {worst:?}, budget {MAX_FRAME_PIXELS} px", started.elapsed() / 20, typical.frame_pixels());
+    }
+
+    /// FNV-1a of the pixels, so any change in what is drawn shows.
+    fn fnv(pm: &Pixmap) -> u64 {
+        pm.data().iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+    }
+
+    #[test]
+    fn drawn_pixels_stay_as_they_were() {
+        use crate::config::{Animation, ImageLayer, Keyframe, Layer, PixelArt};
+        let mut noise = Pixmap::new(31, 17).unwrap();
+        for (i, b) in noise.data_mut().iter_mut().enumerate() {
+            *b = (i * 7919 % 251) as u8 | 3;
+        }
+        let image = ImageLayer::from_png(&noise.encode_png().unwrap()).unwrap();
+        let key = |at_ms, offset_x, rotation, scale| Keyframe { at_ms, offset_x, offset_y: -offset_x, rotation, scale, opacity: 0.7 };
+        let spin = Animation { length_ms: 1000, ease: true, keyframes: vec![key(0, 0, 0.0, 0.1), key(500, 30, 45.0, 2.0)].into() };
+        let mut art = PixelArt { width: GridSide::new(3), height: GridSide::new(2), pixel: 8, ..PixelArt::default() };
+        art.set_rgba(&(0..3 * 2 * 4).map(|i| (i * 41) as u8 | 1).collect::<Vec<u8>>());
+        let layer = |shape, offset_x| Layer { shape, offset_x, rotation: 10.0, opacity: 0.8, animation: Some(spin.clone()), ..Layer::default() };
+        let layers = |big: bool| {
+            let (n, t) = if big { (100, 50) } else { (7, 3) };
+            vec![
+                layer(Shape::Cross { length: n, thickness: t, gap: n }, 150),
+                layer(Shape::Ring { radius: 0, thickness: t }, -40),
+                layer(Shape::Dot { size: t }, 20),
+                layer(Shape::Rect { width: 2 * n, height: t }, -150),
+                layer(Shape::Pixels(art.clone()), 0),
+            ]
+        };
+        let small = |c: &mut Crosshair| {
+            (c.lines.length, c.lines.thickness, c.lines.gap) = (7, 3, 5);
+            (c.dot.enabled, c.dot.size, c.ring.enabled, c.ring.radius, c.ring.thickness) = (true, 3, true, 9, 2);
+            c.ring.outline.enabled = true;
+            c.image = ImageLayer { scale: 1.5, ..image.clone() };
+            c.layers = layers(false).into();
+        };
+        let mut scaled = Crosshair { rotation: 12.5, offset_x: 7, offset_y: -3, scale: Scale::new(2.35), opacity: 0.9, ..Crosshair::default() };
+        small(&mut scaled);
+        scaled.sanitize();
+        let scaled_copy = scaled.clone();
+        let mut max = Crosshair { rotation: 30.0, scale: Scale::new(3.0), ..Crosshair::default() };
+        (max.lines.length, max.lines.thickness, max.lines.gap, max.lines.outline.thickness) = (200, 50, 200, 50);
+        (max.dot.enabled, max.dot.size, max.dot.shape, max.dot.outline.thickness) = (true, 50, DotShape::Circle, 50);
+        (max.ring.enabled, max.ring.radius, max.ring.thickness, max.ring.outline.thickness) = (true, 200, 50, 50);
+        max.image = ImageLayer { scale: 4.0, ..image.clone() };
+        max.layers = layers(true).into();
+        max.layers.iter_mut().for_each(|l| l.outline.thickness = 50);
+        // Half size, a pose at a tenth: the sizes that stay at least 1 and those that may be 0.
+        let mut tiny = Crosshair { scale: Scale::new(0.5), ..Crosshair::default() };
+        small(&mut tiny);
+        let mut drawn = vec![];
+        for mut c in [Crosshair::default(), scaled, max, tiny] {
+            c.sanitize();
+            for t_ms in [0, 250] {
+                let pm = crosshair_at(&c, t_ms);
+                drawn.push((c.scale.get(), c.frame_pixels(), pm.width(), fnv(&pm)));
+            }
+        }
+        // As the overlay draws it: scaled, then spread in screen pixels.
+        let mut spread = scaled_copy.scaled();
+        spread.lines.gap += 50;
+        let pm = drawn_at(&spread, 250);
+        drawn.push((0.0, 0, pm.width(), fnv(&pm)));
+        // Recorded before the stored settings and the drawn sizes got types of their own.
+        let before = [
+            (1.0, 2401, 49, 7241682053991478005),
+            (1.0, 2401, 49, 7241682053991478005),
+            (2.35, 2226678, 1457, 11878202606088357054),
+            (2.35, 2226678, 1457, 16218456596360025279),
+            (1.2820513, 15140518, 2841, 13316886014262159556),
+            (1.2820513, 15140518, 2841, 10347850593078322203),
+            (0.5, 117830, 325, 3954429100995726946),
+            (0.5, 117830, 325, 1255713149069915582),
+            (0.0, 0, 1457, 9300588570801502057),
+        ];
+        assert_eq!(drawn, before);
     }
 
     #[test]

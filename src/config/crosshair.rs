@@ -17,14 +17,6 @@ pub struct Outline {
     pub adaptive: bool,
 }
 
-impl Outline {
-    /// Drawn width in pixels; 0 when off. `extent` and the renderer both use it,
-    /// so the window always holds the full outline.
-    pub fn width(&self) -> u32 {
-        if self.enabled { self.thickness } else { 0 }
-    }
-}
-
 impl Default for Outline {
     fn default() -> Self {
         Self { enabled: true, thickness: 1, color: [0, 0, 0, 255], adaptive: false }
@@ -343,12 +335,7 @@ impl Crosshair {
     /// Distance from the center to the farthest drawn pixel at scale 1, without rotation
     /// or the crosshair's offset (layer offsets count).
     pub(super) fn reach(&self) -> u32 {
-        let lines = self.lines.gap + self.lines.length + self.lines.thickness + self.lines.outline.width();
-        let ring = self.ring.radius + self.ring.thickness + self.ring.outline.width();
-        let dot = self.dot.size + self.dot.outline.width();
-        let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
-        let layers = self.layers.iter().map(Layer::reach).max().unwrap_or(0);
-        lines.max(ring).max(dot).max(image).max(layers)
+        self.drawn(1.0).reach()
     }
 
     /// Half the side of a square that holds the whole crosshair, offset included.
@@ -358,37 +345,28 @@ impl Crosshair {
         r + self.offset_x.abs().max(self.offset_y.abs())
     }
 
-    /// The crosshair as drawn, every size times `scale` in whole pixels, with scale 1.
-    /// Sizes that must not be 0 stay at least 1.
-    pub fn scaled(&self) -> Crosshair {
-        let mut c = self.clone();
-        let s = std::mem::replace(&mut c.scale, Scale::new(1.0)).get();
-        if s == 1.0 {
-            return c;
+    /// The crosshair as drawn, every size times `scale` in whole pixels.
+    pub fn scaled(&self) -> Drawn {
+        self.drawn(self.scale.get())
+    }
+
+    /// The crosshair as drawn at `s` times its size, in whole pixels; sizes that must not
+    /// be 0 stay at least 1. At 1 every size stays as it is.
+    pub(super) fn drawn(&self, s: f32) -> Drawn {
+        let px = |v: u32, min: u32| if s == 1.0 { v } else { ((v as f32 * s).round() as u32).max(min) };
+        let outline = |o: &Outline| DrawnOutline { enabled: o.enabled, thickness: px(o.thickness, 1), color: o.color };
+        let (l, d, r) = (&self.lines, &self.dot, &self.ring);
+        Drawn {
+            opacity: self.opacity,
+            rotation: self.rotation,
+            offset_x: self.offset_x,
+            offset_y: self.offset_y,
+            lines: DrawnLines { enabled: l.enabled, length: px(l.length, 0), thickness: px(l.thickness, 1), gap: px(l.gap, 0), t_style: l.t_style, color: l.color, outline: outline(&l.outline) },
+            dot: DrawnDot { enabled: d.enabled, size: px(d.size, 1), shape: d.shape, color: d.color, outline: outline(&d.outline) },
+            ring: DrawnRing { enabled: r.enabled, radius: px(r.radius, 1), thickness: px(r.thickness, 1), color: r.color, outline: outline(&r.outline) },
+            image: DrawnImage { png: self.image.png.clone(), size: self.image.size, scale: self.image.scale * s },
+            layers: self.layers.iter().map(|l| l.drawn(s)).collect(),
         }
-        let px = |v: &mut u32, min: u32| *v = ((*v as f32 * s).round() as u32).max(min);
-        let l = &mut c.lines;
-        px(&mut l.length, 0);
-        px(&mut l.gap, 0);
-        px(&mut l.thickness, 1);
-        px(&mut c.dot.size, 1);
-        px(&mut c.ring.radius, 1);
-        px(&mut c.ring.thickness, 1);
-        for o in [&mut c.lines.outline, &mut c.dot.outline, &mut c.ring.outline] {
-            px(&mut o.thickness, 1);
-        }
-        c.image.scale *= s;
-        let shift = |v: &mut i32| *v = (*v as f32 * s).round() as i32;
-        for l in c.layers.iter_mut() {
-            l.scale_sizes(s);
-            shift(&mut l.offset_x);
-            shift(&mut l.offset_y);
-            for k in l.animation.iter_mut().flat_map(|a| a.keyframes.iter_mut()) {
-                shift(&mut k.offset_x);
-                shift(&mut k.offset_y);
-            }
-        }
-        c
     }
 
     /// Whether a shown layer moves: one with at least two keyframes, in a crosshair small
@@ -404,7 +382,7 @@ impl Crosshair {
     pub fn frame_pixels(&self) -> u64 {
         let c = self.scaled();
         let square = |ext: u32| (2 * ext as u64 + 1).pow(2);
-        let layer = |l: &Layer| {
+        let layer = |l: &DrawnLayer| {
             let keys = l.animation.iter().flat_map(|a| a.keyframes.iter()).map(|k| l.shape_reach_at(k.scale));
             let reach = keys.chain([l.shape_reach()]).max().unwrap_or(0);
             square((reach as f32 * 1.42).ceil() as u32 + 2)
@@ -412,20 +390,9 @@ impl Crosshair {
         square(c.extent() as u32) + c.layers.iter().filter(|l| l.visible).map(layer).sum::<u64>()
     }
 
-    /// The crosshair as shown `t_ms` into its layer animations, the animations resolved.
-    /// Display only: never store it.
-    pub fn at(&self, t_ms: u64) -> Crosshair {
-        let mut c = self.clone();
-        for l in c.layers.iter_mut() {
-            let Some(a) = l.animation.take() else { continue };
-            let p = a.pose(t_ms);
-            l.offset_x += p.offset_x;
-            l.offset_y += p.offset_y;
-            l.rotation += p.rotation;
-            l.opacity *= p.opacity;
-            l.scale_sizes(p.scale);
-        }
-        c
+    /// The crosshair at scale 1 as shown `t_ms` into its layer animations, see [`Drawn::at`].
+    pub fn at(&self, t_ms: u64) -> Drawn {
+        self.drawn(1.0).at(t_ms)
     }
 
     /// Every color with its `adaptive` flag and whether it is an outline: lines, dot,
@@ -475,6 +442,126 @@ impl Crosshair {
         } else {
             self.ring.color
         }
+    }
+}
+
+/// An outline as drawn, see [`Drawn`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawnOutline {
+    pub enabled: bool,
+    pub thickness: u32,
+    pub color: Rgba,
+}
+
+impl DrawnOutline {
+    /// Drawn width in pixels; 0 when off. `extent` and the renderer both use it,
+    /// so the window always holds the full outline.
+    pub fn width(&self) -> u32 {
+        if self.enabled { self.thickness } else { 0 }
+    }
+}
+
+/// Lines as drawn, see [`Drawn`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawnLines {
+    pub enabled: bool,
+    pub length: u32,
+    pub thickness: u32,
+    pub gap: u32,
+    pub t_style: bool,
+    pub color: Rgba,
+    pub outline: DrawnOutline,
+}
+
+impl DrawnLines {
+    /// Whether any line is drawn, as [`Lines::visible`].
+    pub fn visible(&self) -> bool {
+        self.enabled && self.length > 0
+    }
+}
+
+/// The dot as drawn, see [`Drawn`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawnDot {
+    pub enabled: bool,
+    pub size: u32,
+    pub shape: DotShape,
+    pub color: Rgba,
+    pub outline: DrawnOutline,
+}
+
+/// The ring as drawn, see [`Drawn`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawnRing {
+    pub enabled: bool,
+    pub radius: u32,
+    pub thickness: u32,
+    pub color: Rgba,
+    pub outline: DrawnOutline,
+}
+
+/// The image as drawn, see [`Drawn`]: `scale` is its own times the crosshair's.
+#[derive(Clone, PartialEq, Debug)]
+pub struct DrawnImage {
+    pub png: String,
+    pub size: (u32, u32),
+    pub scale: f32,
+}
+
+impl DrawnImage {
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        if self.png.is_empty() { None } else { STANDARD.decode(&self.png).ok() }
+    }
+}
+
+/// A crosshair as drawn, made by [`Crosshair::scaled`]: every size in whole screen
+/// pixels, scaled, so it can be larger than the editor allows. Display only: never store it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Drawn {
+    pub opacity: f32,
+    /// Degrees, clockwise.
+    pub rotation: f32,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub lines: DrawnLines,
+    pub dot: DrawnDot,
+    pub ring: DrawnRing,
+    pub image: DrawnImage,
+    pub layers: Vec<DrawnLayer>,
+}
+
+impl Drawn {
+    /// Distance from the center to the farthest drawn pixel, without rotation or the
+    /// crosshair's offset (layer offsets count).
+    pub(super) fn reach(&self) -> u32 {
+        let lines = self.lines.gap + self.lines.length + self.lines.thickness + self.lines.outline.width();
+        let ring = self.ring.radius + self.ring.thickness + self.ring.outline.width();
+        let dot = self.dot.size + self.dot.outline.width();
+        let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
+        let layers = self.layers.iter().map(DrawnLayer::reach).max().unwrap_or(0);
+        lines.max(ring).max(dot).max(image).max(layers)
+    }
+
+    /// Half the side of a square that holds the whole crosshair, offset included.
+    pub fn extent(&self) -> i32 {
+        // Rotation can push a corner out by up to sqrt(2).
+        let r = (self.reach() as f32 * 1.42).ceil() as i32 + 2;
+        r + self.offset_x.abs().max(self.offset_y.abs())
+    }
+
+    /// The crosshair as shown `t_ms` into its layer animations, the animations resolved.
+    pub fn at(&self, t_ms: u64) -> Drawn {
+        let mut c = self.clone();
+        for l in c.layers.iter_mut() {
+            let Some(a) = l.animation.take() else { continue };
+            let p = a.pose(t_ms);
+            l.offset_x += p.offset_x;
+            l.offset_y += p.offset_y;
+            l.rotation += p.rotation;
+            l.opacity *= p.opacity;
+            l.scale_sizes(p.scale);
+        }
+        c
     }
 }
 
@@ -569,7 +656,6 @@ mod tests {
         assert!(!c.animated() && c.frame_pixels() > MAX_FRAME_PIXELS);
         c.sanitize();
         assert_eq!(c, kept);
-        assert_eq!(c.frame_pixels(), c.scaled().frame_pixels(), "the same verdict as drawn");
     }
 
     #[test]
@@ -590,8 +676,8 @@ mod tests {
 
     #[test]
     fn a_disabled_outline_has_no_width() {
-        assert_eq!(Outline { enabled: false, thickness: 3, ..Outline::default() }.width(), 0);
-        assert_eq!(Outline { enabled: true, thickness: 3, ..Outline::default() }.width(), 3);
+        assert_eq!(DrawnOutline { enabled: false, thickness: 3, color: [0; 4] }.width(), 0);
+        assert_eq!(DrawnOutline { enabled: true, thickness: 3, color: [0; 4] }.width(), 3);
     }
 
     #[test]

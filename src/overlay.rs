@@ -229,16 +229,17 @@ pub fn run(shared: Arc<Shared>) {
     // Layer animations play from here; when the next frame is due, and the pose last drawn. Display only.
     let anim_start = Instant::now();
     let anim_ms = || anim_start.elapsed().as_millis() as u64;
-    let mut anim_drawn: Option<(Instant, config::Crosshair)> = None;
+    let mut anim_drawn: Option<(Instant, config::Drawn)> = None;
     let render_cross = |cfg: &Config, tone: Option<render::Tone>, spread: u32, t_ms: u64| {
         // Scaled first, so the spread stays in screen pixels.
-        let mut c = cfg.crosshair().scaled();
-        if let Some(t) = tone {
-            c = c.with_adaptive(t.fill(), t.outline());
-        }
-        c.lines.gap += spread;
+        let c = cfg.crosshair();
+        let mut d = match tone {
+            Some(t) => c.with_adaptive(t.fill(), t.outline()).scaled(),
+            None => c.scaled(),
+        };
+        d.lines.gap += spread;
         // One too big to play holds its first pose, also when the spread redraws it.
-        render::crosshair_at(&c, if cfg.crosshair().animated() { t_ms } else { 0 })
+        render::drawn_at(&d, if c.animated() { t_ms } else { 0 })
     };
     let mut cfg = Config::default();
     // A crosshair too big to redraw quickly does not spread or follow the background either (see MAX_FRAME_PIXELS).
