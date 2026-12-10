@@ -475,8 +475,8 @@ impl GpuLens {
     }
 
     /// Waits up to `timeout_ms` for the screen to change and copies the new image.
-    /// Returns whether there was one.
-    fn update_desktop(&mut self, timeout_ms: u32) -> Result<bool> {
+    /// Returns whether anything inside `region` (texture coordinates) changed.
+    fn update_desktop(&mut self, timeout_ms: u32, region: RECT) -> Result<bool> {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res = None;
@@ -485,9 +485,15 @@ impl GpuLens {
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
                 Err(e) => return Err(e),
             }
+            // A frame without a present only moved the mouse pointer.
+            let image = info.LastPresentTime != 0 || self.desktop.is_none();
             let frame: Result<ID3D11Texture2D> = res.unwrap().cast();
             let copied = frame.and_then(|frame| {
-                if self.desktop.is_none() {
+                if !image {
+                    return Ok(false);
+                }
+                let first = self.desktop.is_none();
+                if first {
                     let mut d = D3D11_TEXTURE2D_DESC::default();
                     frame.GetDesc(&mut d);
                     let desc = desc_2d((d.Width, d.Height), d.Format, D3D11_BIND_SHADER_RESOURCE);
@@ -495,23 +501,53 @@ impl GpuLens {
                     let v = shader_view(&self.renderer.dev, &t)?;
                     self.desktop = Some((t, v, (d.Width as i32, d.Height as i32)));
                 }
+                // Always copied (cheap, on the GPU), so a lens that grows never shows stale pixels.
                 self.renderer.ctx.CopyResource(&self.desktop.as_ref().unwrap().0, &frame);
-                Ok(())
+                Ok(first || self.changed_inside(&info, region))
             });
             self.dup.ReleaseFrame()?;
-            copied.map(|()| true)
+            copied
+        }
+    }
+
+    /// Whether the frame's dirty or moved rectangles touch `region`; true when unknown.
+    fn changed_inside(&self, info: &DXGI_OUTDUPL_FRAME_INFO, region: RECT) -> bool {
+        let size = info.TotalMetadataBufferSize;
+        if size == 0 {
+            return true;
+        }
+        let touches = |r: &RECT| r.left < region.right && region.left < r.right && r.top < region.bottom && region.top < r.bottom;
+        unsafe {
+            let mut need = 0;
+            let mut moves = vec![DXGI_OUTDUPL_MOVE_RECT::default(); size as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 1];
+            let bytes = (moves.len() * size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32;
+            if self.dup.GetFrameMoveRects(bytes, moves.as_mut_ptr(), &mut need).is_err() {
+                return true;
+            }
+            if moves[..need as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()].iter().any(|m| touches(&m.DestinationRect)) {
+                return true;
+            }
+            let mut dirty = vec![RECT::default(); size as usize / size_of::<RECT>() + 1];
+            let bytes = (dirty.len() * size_of::<RECT>()) as u32;
+            if self.dup.GetFrameDirtyRects(bytes, dirty.as_mut_ptr(), &mut need).is_err() {
+                return true;
+            }
+            dirty[..need as usize / size_of::<RECT>()].iter().any(touches)
         }
     }
 
     /// Draws one frame with the middle pixel on `center`. Waits for the screen to
     /// change first (at most `WAIT_MS`), which paces the overlay loop to the refresh
-    /// rate without spinning; with nothing new on screen and nothing changed in the
-    /// lenses it draws nothing. Returns the auto-levels samples the GPU has ready, if any.
+    /// rate without spinning; with nothing new under the lens and nothing changed in
+    /// the lenses it draws nothing. Returns the auto-levels samples the GPU has ready, if any.
     pub fn frame(&mut self, center: (i32, i32), p: &Pipeline, sizes: Sizes, with_cross: bool) -> Result<Option<Vec<u8>>> {
-        let fresh = self.update_desktop(WAIT_MS)?;
+        let src_center = (center.0 - self.origin.0, center.1 - self.origin.1);
+        // What the shader reads: the capture area plus the sharpening reach.
+        let (hw, hh) = (sizes.cap.0 / 2 + 3, sizes.cap.1 / 2 + 3);
+        let region = RECT { left: src_center.0 - hw, top: src_center.1 - hh, right: src_center.0 + hw + 1, bottom: src_center.1 + hh + 1 };
+        let fresh = self.update_desktop(WAIT_MS, region)?;
         let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
-        let src_center = (center.0 - self.origin.0, center.1 - self.origin.1);
         let c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
         let same = self.drawn == Some((c, center, self.renderer.cross_rev));
         if !fresh && same && self.window.shown {
