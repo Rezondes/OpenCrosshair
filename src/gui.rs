@@ -71,6 +71,8 @@ pub struct App {
     /// The copy of a config that could not be read at startup, and why restoring it
     /// failed, if it did. Shown until dismissed or restored.
     broken: Option<(std::path::PathBuf, Option<String>)>,
+    /// A whole config read by "Import all settings...", waiting for replace or add.
+    import_all: Option<Config>,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
     history: history::History,
@@ -112,6 +114,7 @@ impl App {
             anim_since: Some(Instant::now()),
             sonar_preview: None,
             broken: broken.map(|p| (p, None)),
+            import_all: None,
             start_hidden,
             history: history::History::new(cfg.clone()),
             seen: cfg,
@@ -303,6 +306,7 @@ impl eframe::App for App {
                 }
             });
         self.delete_modal(&ctx, &mut cfg);
+        self.import_all_modal(&ctx, &mut cfg);
         // The clash notice takes the toast's place until answered.
         if self.clash.is_some() {
             self.clash_notice(&ctx, &mut cfg);

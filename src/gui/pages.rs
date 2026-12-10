@@ -484,7 +484,70 @@ impl App {
                 let _ = std::fs::create_dir_all(dir);
                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
             }
+            if theme::icon_button(ui, icon::SAVE, t("Export all settings...", "Alle Einstellungen exportieren...")).on_hover_text(t(
+                "Every profile with its games, own lenses and key, and every global setting and key, in one file.",
+                "Alle Profile mit ihren Spielen, eigenen Lupen und Tasten, dazu alle globalen Einstellungen und Tasten, in einer Datei.",
+            )).clicked()
+                && let Some(path) = rfd::FileDialog::new().add_filter("OpenCrosshair", &["json"]).set_file_name("OpenCrosshair settings.json").save_file()
+            {
+                let json = serde_json::to_vec_pretty(&*cfg).expect("config serializes");
+                match std::fs::write(&path, json) {
+                    Ok(()) => self.ok(format!("{} {}", t("Saved", "Gespeichert:"), path.display())),
+                    Err(e) => self.fail(format!("{} {e}", t("Could not save:", "Speichern fehlgeschlagen:"))),
+                }
+            }
+            if theme::icon_button(ui, icon::OPEN, t("Import all settings...", "Alle Einstellungen importieren...")).clicked()
+                && let Some(path) = rfd::FileDialog::new().add_filter("OpenCrosshair", &["json"]).pick_file()
+            {
+                match Config::read_file(&path) {
+                    Ok(c) => self.import_all = Some(c),
+                    Err(e) => self.fail(format!("{} {e}", t("Import failed:", "Import fehlgeschlagen:"))),
+                }
+            }
         });
+    }
+
+    /// After "Import all settings...": replace everything, or only add the file's profiles.
+    /// Either is one edit, undone with Ctrl+Z.
+    pub(super) fn import_all_modal(&mut self, ctx: &egui::Context, cfg: &mut Config) {
+        let Some(imported) = &self.import_all else { return };
+        let n = imported.profiles.len();
+        let (mut replace, mut add, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("import_all"))
+            .backdrop_color(theme::BACKDROP)
+            .frame(egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::R_CARD).shadow(theme::SHADOW_POPUP).inner_margin(egui::Margin::same(theme::SP_4 as i8)))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.horizontal(|ui| {
+                    ui.label(theme::icon_text(icon::OPEN, 18.0).color(theme::ACCENT));
+                    ui.label(theme::section_title(t("Import settings", "Einstellungen importieren")));
+                });
+                ui.add_space(theme::SP_2);
+                ui.label(format!(
+                    "{n} {} {}",
+                    t("profiles in the file.", "Profile in der Datei."),
+                    t("Replace everything with the file, or add its profiles and keep the rest as it is? Ctrl+Z goes back.", "Alles durch die Datei ersetzen, oder ihre Profile hinzufügen und den Rest lassen, wie er ist? Strg+Z geht zurück."),
+                ));
+                ui.add_space(theme::SP_4);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    add = theme::primary_button(ui, icon::ADD, t("Add its profiles", "Profile hinzufügen")).clicked();
+                    replace = theme::icon_button(ui, icon::REDO, t("Replace everything", "Alles ersetzen")).clicked();
+                    cancel = ui.button(t("Cancel", "Abbrechen")).clicked();
+                });
+            });
+        if replace {
+            *cfg = self.import_all.take().expect("checked above");
+            self.ok(t("Settings imported.", "Einstellungen importiert."));
+        } else if add {
+            let added = cfg.add_profiles_of(self.import_all.take().expect("checked above"));
+            if added < n {
+                self.fail(format!("{added} {} {n} {}", t("of", "von"), t("profiles added; no room for more.", "Profilen hinzugefügt; mehr passen nicht.")));
+            } else {
+                self.ok(format!("{added} {}", t("profiles added.", "Profile hinzugefügt.")));
+            }
+        } else if cancel || modal.should_close() {
+            self.import_all = None;
+        }
     }
 }
 

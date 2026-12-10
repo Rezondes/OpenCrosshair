@@ -1580,7 +1580,7 @@ impl Lens {
 
 impl Config {
     pub fn sanitize(&mut self) {
-        self.profiles.truncate(500);
+        self.profiles.truncate(MAX_PROFILES);
         if self.profiles.is_empty() {
             self.profiles.push(Crosshair::default());
         }
@@ -1682,6 +1682,15 @@ impl Config {
             Some(a) if a > i => Some(a - 1),
             a => a,
         };
+    }
+
+    /// Appends the profiles of `other` as far as room is left ([`MAX_PROFILES`]); everything
+    /// else stays, the active profile too. Returns how many were added.
+    pub fn add_profiles_of(&mut self, other: Config) -> usize {
+        let room = MAX_PROFILES.saturating_sub(self.profiles.len());
+        let before = self.profiles.len();
+        self.profiles.extend(other.profiles.into_iter().take(room));
+        self.profiles.len() - before
     }
 
     /// Swaps profiles `a` and `b` (both in range); the same profiles stay active and
@@ -1800,6 +1809,7 @@ impl Config {
     }
 }
 
+pub const MAX_PROFILES: usize = 500;
 /// Copies of broken configs kept beside it; older ones are removed.
 const BROKEN_KEPT: usize = 5;
 /// The most a config file read by [`Config::read_file`] may have: 500 profiles with images fit.
@@ -2052,6 +2062,30 @@ mod tests {
         let back = Config::read_file(&path).unwrap();
         assert_eq!((back.profiles[0].name.as_str(), back.active), ("Back", 0), "sanitized");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exported_settings_read_back_whole_and_add_only_their_profiles() {
+        let mut cfg = Config::default();
+        cfg.profiles[0].games = vec!["cs2.exe".into()];
+        cfg.profiles[0].hotkey = Hotkey::new(0x70);
+        cfg.profiles[0].lenses = Some(cfg.lenses());
+        cfg.profiles.push(Crosshair { name: "B".into(), ..Crosshair::default() });
+        cfg.hotkeys.aim = Hotkey::new(0x71);
+        cfg.sanitize();
+        let path = std::env::temp_dir().join(format!("och-export-test-{}.json", std::process::id()));
+        std::fs::write(&path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+        let back = Config::read_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(back.as_ref(), Ok(&cfg), "games, own lenses and keys come back");
+
+        let mut mine = Config { active: 0, zoom_wheel: false, ..Config::default() };
+        assert_eq!(mine.add_profiles_of(back.unwrap()), 2);
+        assert_eq!(mine.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Default", "Default", "B"]);
+        assert_eq!((mine.active, mine.zoom_wheel, mine.hotkeys.aim), (0, false, Config::default().hotkeys.aim), "own settings stay");
+        let full = Config { profiles: vec![Crosshair::default(); MAX_PROFILES - 1], ..Config::default() };
+        assert_eq!(mine.add_profiles_of(full), MAX_PROFILES - 3, "up to the limit");
+        assert_eq!(mine.profiles.len(), MAX_PROFILES);
     }
 
     #[test]
