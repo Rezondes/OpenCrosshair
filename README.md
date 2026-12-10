@@ -12,6 +12,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Layers (up to 16 per profile): extra crosses, dots, circles, rectangles and pixel art drawn over the lines, dot, circle and image, each with its own name, color, outline, offset (up to 150 px), rotation and opacity. They scale and turn with the whole crosshair, can be hidden, reordered, duplicated and deleted, and are part of share codes (older codes load without layers)
 - Pixel art layers: paint a grid of up to 32x32 cells (left mouse button paints in the chosen color, right button erases, "Clear" empties it); each cell is drawn as a sharp square of 1 to 8 px. A full 32x32 picture adds about 7 KB to a share code
 - Layer animation: up to 16 keyframes per layer, each a time plus an offset, rotation, scale and opacity on top of the layer's own; the layer moves between them linearly or eased, and loops (100 ms to 10 s) without a jump from the last keyframe back to the first. Animations always play, on the overlay and inside the zoom lens; the editor preview plays them too and has play / pause and a time strip to scrub through the loop and pick keyframes. Only what is shown moves; the saved layer keeps its values
+- Undo and redo for edits in the settings window (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z, or the arrows in the title bar), up to 100 steps; a slider drag, a paint stroke or a typed name is one step. The history lives until the program ends and is not saved. Profile switches by hotkey, tray or game are not undone; a zoom change by mouse wheel or zoom step key clears the history
 - Templates: Classic, Small precise, Red dot, Cross + dot, T-shape, X, Circle dot, Sniper, Shotgun
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu; a switch by hotkey, tray or game shows the profile name below the crosshair for about a second (can be turned off)
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
@@ -52,6 +53,7 @@ The build draws the app icon (`src/icon.rs`) and embeds it with version info int
 - Closing the settings window only hides it. The overlay and the tray icon keep running.
 - Bring the settings window back with a click on the tray icon, the hotkey (default F9) or by starting `opencrosshair.exe` again.
 - "Quit" in the settings window or the tray menu ends the program.
+- Ctrl+Z undoes the last edit in the settings window, Ctrl+Y or Ctrl+Shift+Z redoes it. While a text field has focus, these keys undo and redo the typing in that field instead.
 - `opencrosshair.exe --minimized` starts without showing the settings window (used by autostart). The first start ever always shows it.
 
 Default hotkeys:
@@ -111,6 +113,7 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/icon.rs` | App icon, drawn in code (also used by `build.rs`) |
 | `src/gui.rs` | Settings window (egui): app state, frame loop, shared widgets |
 | `src/gui/chrome.rs` | Own title bar, resize edges, tab bar, toast |
+| `src/gui/history.rs` | Undo and redo history of the settings window |
 | `src/gui/profiles.rs` | Profile sidebar, templates, delete confirmation |
 | `src/gui/crosshair.rs` | Crosshair editor and preview |
 | `src/gui/layers.rs` | Layer list, layer settings and pixel art editor on the crosshair page |

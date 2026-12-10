@@ -81,7 +81,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 ## Components
 
 - **Logo**: the reticle (ring, four ticks across it, centre dot) in `ACCENT`. App, exe and tray icon put it on a `SURFACE` tile; the title bar shows it without the tile at 20 px, rendered at the exact pixel size. A bare "+" would read as "add".
-- **Title bar**: own, 40 px, `BG`; logo, app name in Bahnschrift, active profile chip; minimize, maximize/restore, close (hides to tray) at the right; close hovers to `DANGER_FILL`. Drag to move, double-click to maximize, 5 px edges resize.
+- **Title bar**: own, 40 px, `BG`; logo, app name in Bahnschrift, active profile chip, then undo and redo as icon-only buttons (disabled while there is nothing to undo or redo, the tooltip names the shortcut); minimize, maximize/restore, close (hides to tray) at the right; close hovers to `DANGER_FILL`. Drag to move, double-click to maximize, 5 px edges resize.
 - **Icon button**: icon + label, `RAISED` fill, `R_CONTROL`; icon-only in the title bar.
 - **Primary button**: `ACCENT` fill, `ACCENT_FG` label. Used for the one main action of a page (copy share code, import).
 - **Destructive button**: `DANGER_FILL` with white label, only in the delete confirmation.

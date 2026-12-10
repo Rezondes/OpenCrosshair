@@ -14,8 +14,9 @@ const RESIZE_EDGE: f32 = 5.0;
 const LOGO_SIZE: f32 = 20.0;
 
 impl App {
-    /// Own window bar: drag to move, double-click to maximize, window buttons at the right.
-    pub(super) fn title_bar(&mut self, ui: &mut Ui, cfg: &Config) {
+    /// Own window bar: drag to move, double-click to maximize, undo and redo after the
+    /// profile chip, window buttons at the right.
+    pub(super) fn title_bar(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let ctx = ui.ctx().clone();
         let bar = ui.interact(ui.max_rect(), Id::unique("titlebar_drag"), Sense::click_and_drag());
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -44,6 +45,16 @@ impl App {
                     ui.label(RichText::new(&cfg.crosshair().name).small());
                 });
             });
+            ui.add_space(theme::SP_2);
+            let undo = ui.add_enabled_ui(self.history.can_undo(), |ui| theme::icon_only_button(ui, icon::UNDO, t("Undo (Ctrl+Z)", "Rückgängig (Strg+Z)"))).inner;
+            if undo.clicked() {
+                self.undo(cfg);
+            }
+            let redo_tip = t("Redo (Ctrl+Y or Ctrl+Shift+Z)", "Wiederholen (Strg+Y oder Strg+Umschalt+Z)");
+            let redo = ui.add_enabled_ui(self.history.can_redo(), |ui| theme::icon_only_button(ui, icon::REDO, redo_tip)).inner;
+            if redo.clicked() {
+                self.redo(cfg);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if window_button(ui, icon::CLOSE, true).on_hover_text(t("Close to tray", "In den Tray schließen")).clicked() {

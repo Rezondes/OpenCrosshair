@@ -97,7 +97,7 @@ impl App {
                     ui.label(theme::section_title(t("Delete profile?", "Profil löschen?")));
                 });
                 ui.add_space(theme::SP_2);
-                ui.label(format!("\"{name}\" {}", t("will be deleted for good. This cannot be undone.", "wird endgültig gelöscht. Das lässt sich nicht rückgängig machen.")));
+                ui.label(format!("\"{name}\" {}", t("will be deleted. Ctrl+Z brings it back.", "wird gelöscht. Strg+Z holt es zurück.")));
                 ui.add_space(theme::SP_4);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if theme::danger_button(ui, icon::DELETE, t("Delete", "Löschen")).clicked() {

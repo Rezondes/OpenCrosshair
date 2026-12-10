@@ -1,10 +1,11 @@
 //! Settings window. Closing it only hides it; the overlay and tray icon keep running.
 //! This file holds the app state, the frame loop and small shared widgets;
 //! `chrome` holds the window frame, `profiles` the sidebar, `crosshair` and `pages` the pages,
-//! `layers` the layer editor on the crosshair page.
+//! `layers` the layer editor on the crosshair page, `history` undo and redo.
 
 mod chrome;
 mod crosshair;
+mod history;
 mod layers;
 mod pages;
 mod profiles;
@@ -59,13 +60,21 @@ pub struct App {
     anim_since: Option<Instant>,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
+    history: history::History,
+    /// The shared config as this window last left it, to tell changes made outside.
+    seen: Config,
+    /// When `seen` last changed, for committing typed text after a pause.
+    seen_changed: Instant,
 }
 
 /// Text-heavy pages stop growing here; wider lines are harder to scan.
 const PAGE_MAX_WIDTH: f32 = 760.0;
+/// Typing in a field that keeps focus becomes an undo step after this pause.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 impl App {
     pub fn new(shared: Arc<Shared>, start_hidden: bool) -> Self {
+        let cfg = shared.lock().cfg.clone();
         Self {
             shared,
             tab: Tab::Crosshair,
@@ -85,6 +94,21 @@ impl App {
             anim_at: 0,
             anim_since: Some(Instant::now()),
             start_hidden,
+            history: history::History::new(cfg.clone()),
+            seen: cfg,
+            seen_changed: Instant::now(),
+        }
+    }
+
+    fn undo(&mut self, cfg: &mut Config) {
+        if let Some(c) = self.history.undo(cfg) {
+            *cfg = c;
+        }
+    }
+
+    fn redo(&mut self, cfg: &mut Config) {
+        if let Some(c) = self.history.redo(cfg) {
+            *cfg = c;
         }
     }
 
@@ -191,14 +215,33 @@ impl eframe::App for App {
         }
 
         let before = self.shared.lock().cfg.clone();
+        if before != self.seen {
+            self.history.rebase(&self.seen, &before);
+        }
         let mut cfg = before.clone();
         self.poll_binding(&mut cfg, ctx.input(|i| i.viewport().focused.unwrap_or(true)));
+        // A focused text field keeps Ctrl+Z for its own text undo; a key being bound takes any
+        // combo; the delete confirmation must keep the profile it was opened for.
+        if !ctx.text_edit_focused() && self.binding.is_none() && self.confirm_delete.is_none() {
+            use egui::{Key, KeyboardShortcut, Modifiers};
+            let (undo, redo) = ctx.input_mut(|i| {
+                // Ctrl+Z also matches Ctrl+Shift+Z, so take the redo combo first.
+                let redo = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) | i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y));
+                (i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)), redo)
+            });
+            if undo {
+                self.undo(&mut cfg);
+            }
+            if redo {
+                self.redo(&mut cfg);
+            }
+        }
 
         self.resize_edges(&ctx);
         egui::Panel::top("titlebar")
             .exact_size(chrome::TITLE_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: theme::SP_3 as i8, ..Default::default() }))
-            .show(ui, |ui| self.title_bar(ui, &cfg));
+            .show(ui, |ui| self.title_bar(ui, &mut cfg));
         egui::Panel::left("profiles")
             .resizable(false)
             .exact_size(230.0)
@@ -234,8 +277,22 @@ impl eframe::App for App {
         if cfg.language != before.language {
             i18n::set(cfg.language);
         }
+        if st.cfg != before {
+            // Changed outside the window during this frame.
+            self.history.rebase(&before, &st.cfg);
+        }
         st.apply_gui_edit(&before, cfg);
+        if st.cfg != self.seen {
+            self.seen = st.cfg.clone();
+            self.seen_changed = Instant::now();
+        }
         drop(st);
+        // One step per action: a drag or paint stroke on release, typing once the field
+        // loses focus or pauses.
+        let typing = ctx.text_edit_focused() && self.seen_changed.elapsed() < TYPING_PAUSE;
+        if !typing && !ctx.input(|i| i.pointer.any_down()) {
+            self.history.commit(&self.seen);
+        }
         if self.binding.is_some() {
             ctx.request_repaint();
         } else {
