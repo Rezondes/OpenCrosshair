@@ -127,6 +127,21 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("Registry error {r}")) }
 }
 
+/// SetForegroundWindow is refused for background processes unless we
+/// share input state with the current foreground thread for a moment.
+pub fn bring_to_front(hwnd: HWND) {
+    unsafe {
+        let fg = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+        let me = GetCurrentThreadId();
+        AttachThreadInput(me, fg, 1);
+        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+        AttachThreadInput(me, fg, 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Touches the real autostart entry, so it only runs on request:

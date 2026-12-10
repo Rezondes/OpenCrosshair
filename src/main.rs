@@ -33,7 +33,7 @@ fn main() -> eframe::Result {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let hwnd = FindWindowW(std::ptr::null(), wide(TITLE).as_ptr());
             if !hwnd.is_null() {
-                overlay::bring_to_front(hwnd);
+                system::bring_to_front(hwnd);
             }
             return Ok(());
         }

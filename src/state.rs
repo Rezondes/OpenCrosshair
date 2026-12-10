@@ -2,7 +2,7 @@
 //! the config plus runtime flags, behind one mutex.
 
 use crate::config::Config;
-use crate::overlay::bring_to_front;
+use crate::system::bring_to_front;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
