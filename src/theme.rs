@@ -83,6 +83,8 @@ pub mod icon {
     pub const MONITOR: char = '\u{E7F4}';
     pub const LANGUAGE: char = '\u{E774}';
     pub const FOLDER: char = '\u{E8B7}';
+    pub const UP: char = '\u{E74A}';
+    pub const DOWN: char = '\u{E74B}';
 }
 
 pub fn display_family() -> FontFamily {

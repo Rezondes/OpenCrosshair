@@ -55,6 +55,20 @@ pub const LENS_FADE_MS: RangeInclusive<u32> = 0..=300;
 pub const SONAR_SENSITIVITY: RangeInclusive<u32> = 1..=100;
 pub const SONAR_RADIUS: RangeInclusive<u32> = 20..=300;
 pub const SONAR_SIZE: RangeInclusive<u32> = 2..=30;
+/// Layers per crosshair, kept small: each one is drawn on its own.
+pub const MAX_LAYERS: usize = 16;
+/// Layer sizes are smaller than the lines', so a layer at every limit stays inside
+/// `MAX_SCALED_REACH` without the scale cap: a cross reaches 100 + 100 + 50 + 50,
+/// plus 150 offset.
+/// Cross length and gap, circle radius.
+pub const LAYER_SIZE: RangeInclusive<u32> = 0..=100;
+/// Rectangle width and height.
+pub const RECT_SIDE: RangeInclusive<u32> = 1..=200;
+pub const LAYER_OFFSET: RangeInclusive<i32> = -150..=150;
+
+fn finite_or(v: f32, d: f32) -> f32 {
+    if v.is_finite() { v } else { d }
+}
 
 fn clamp_to<T: PartialOrd + Copy>(v: T, r: &RangeInclusive<T>) -> T {
     if v < *r.start() {
@@ -264,6 +278,151 @@ impl ImageLayer {
     }
 }
 
+/// What a layer draws, with its sizes in pixels at scale 1.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(tag = "kind")]
+pub enum Shape {
+    /// Four arms around a gap, like the lines.
+    Cross { length: u32, thickness: u32, gap: u32 },
+    /// A filled circle `size` pixels across.
+    Dot { size: u32 },
+    Ring { radius: u32, thickness: u32 },
+    /// Filled, `width` by `height` pixels.
+    Rect { width: u32, height: u32 },
+}
+
+impl Shape {
+    /// One of each kind, at its starting size.
+    pub fn kinds() -> [Shape; 4] {
+        [
+            Shape::Cross { length: 6, thickness: 2, gap: 3 },
+            Shape::Dot { size: 4 },
+            Shape::Ring { radius: 10, thickness: 1 },
+            Shape::Rect { width: 10, height: 4 },
+        ]
+    }
+
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Shape::Cross { .. } => t("Cross", "Kreuz"),
+            Shape::Dot { .. } => t("Dot", "Punkt"),
+            Shape::Ring { .. } => t("Circle", "Kreis"),
+            Shape::Rect { .. } => t("Rectangle", "Rechteck"),
+        }
+    }
+}
+
+/// An extra shape drawn over the lines, dot, ring and image; later layers lie on top.
+/// Every layer is drawn on its own, then laid on with its opacity.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Layer {
+    pub name: String,
+    pub visible: bool,
+    pub shape: Shape,
+    /// Fill and outline of the shape.
+    pub color: Rgba,
+    pub outline: Outline,
+    /// From the crosshair center to the layer's center, in pixels at scale 1.
+    /// Scales and turns with the whole crosshair.
+    pub offset_x: i32,
+    pub offset_y: i32,
+    /// Degrees clockwise around the layer's own center, on top of the crosshair's.
+    pub rotation: f32,
+    pub opacity: f32,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            visible: true,
+            shape: Shape::kinds()[0].clone(),
+            color: [255, 255, 255, 255],
+            outline: Outline::default(),
+            offset_x: 0,
+            offset_y: 0,
+            rotation: 0.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Layer {
+    /// Cross, dot and circle as a crosshair with only that part on, centered and
+    /// unturned, so they draw and measure exactly like the lines, dot and ring.
+    pub fn part(&self) -> Option<Crosshair> {
+        let off = Crosshair { lines: Lines { enabled: false, ..Lines::default() }, ..Crosshair::default() };
+        let (color, outline) = (self.color, self.outline);
+        match self.shape {
+            Shape::Cross { length, thickness, gap } => Some(Crosshair { lines: Lines { enabled: true, length, thickness, gap, t_style: false, color, outline }, ..off }),
+            Shape::Dot { size } => Some(Crosshair { dot: Dot { enabled: true, size, shape: DotShape::Circle, color, outline }, ..off }),
+            Shape::Ring { radius, thickness } => Some(Crosshair { ring: Ring { enabled: true, radius, thickness, color, outline }, ..off }),
+            Shape::Rect { .. } => None,
+        }
+    }
+
+    /// Distance from the layer's center to its farthest pixel at scale 1, unturned.
+    pub fn shape_reach(&self) -> u32 {
+        match self.shape {
+            Shape::Rect { width, height } => width.max(height).div_ceil(2) + self.outline.width(),
+            _ => self.part().map_or(0, |c| c.reach()),
+        }
+    }
+
+    /// Distance from the crosshair center to the layer's farthest pixel at scale 1, unturned.
+    fn reach(&self) -> u32 {
+        self.offset_x.unsigned_abs().max(self.offset_y.unsigned_abs()) + self.shape_reach()
+    }
+
+    /// Every size times `s` in whole pixels; sizes that must not be 0 stay at least 1.
+    fn scale_sizes(&mut self, s: f32) {
+        let px = |v: &mut u32, min: u32| *v = ((*v as f32 * s).round() as u32).max(min);
+        match &mut self.shape {
+            Shape::Cross { length, thickness, gap } => {
+                px(length, 0);
+                px(gap, 0);
+                px(thickness, 1);
+            }
+            Shape::Dot { size } => px(size, 1),
+            Shape::Ring { radius, thickness } => {
+                px(radius, 0);
+                px(thickness, 1);
+            }
+            Shape::Rect { width, height } => {
+                px(width, 1);
+                px(height, 1);
+            }
+        }
+        px(&mut self.outline.thickness, 1);
+    }
+
+    fn sanitize(&mut self) {
+        truncate_chars(&mut self.name, 32);
+        self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
+        self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
+        self.offset_x = clamp_to(self.offset_x, &LAYER_OFFSET);
+        self.offset_y = clamp_to(self.offset_y, &LAYER_OFFSET);
+        clamp_outline(&mut self.outline);
+        match &mut self.shape {
+            Shape::Cross { length, thickness, gap } => {
+                *length = clamp_to(*length, &LAYER_SIZE);
+                *gap = clamp_to(*gap, &LAYER_SIZE);
+                *thickness = clamp_to(*thickness, &LINE_THICKNESS);
+            }
+            Shape::Dot { size } => *size = clamp_to(*size, &DOT_SIZE),
+            Shape::Ring { radius, thickness } => {
+                *radius = clamp_to(*radius, &LAYER_SIZE);
+                *thickness = clamp_to(*thickness, &RING_THICKNESS);
+            }
+            Shape::Rect { width, height } => {
+                *width = clamp_to(*width, &RECT_SIDE);
+                *height = clamp_to(*height, &RECT_SIDE);
+            }
+        }
+    }
+}
+
 pub const MAX_IMAGE_SIDE: u32 = 256;
 const MAX_IMAGE_BYTES: usize = 256 * 1024;
 /// Largest share code or crosshair file accepted; an embedded image is the bulk of it.
@@ -294,6 +453,8 @@ pub struct Crosshair {
     pub spread: Spread,
     /// This profile's own lens look; `None` uses the global one. Not shared.
     pub lenses: Option<LensLook>,
+    /// Drawn over everything above, first to last. Older configs and codes have none.
+    pub layers: Vec<Layer>,
 }
 
 impl Default for Crosshair {
@@ -314,6 +475,7 @@ impl Default for Crosshair {
             hide_while_aiming: false,
             spread: Spread::default(),
             lenses: None,
+            layers: Vec::new(),
         }
     }
 }
@@ -700,12 +862,11 @@ fn clamp_key(h: &mut Hotkey) {
 
 impl Crosshair {
     pub fn sanitize(&mut self) {
-        let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
         truncate_chars(&mut self.name, 64);
         truncate_chars(&mut self.game, 260);
-        self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
-        self.rotation = finite(self.rotation, 0.0).rem_euclid(360.0);
-        self.scale = clamp_to(finite(self.scale, 1.0), &SCALE);
+        self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
+        self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
+        self.scale = clamp_to(finite_or(self.scale, 1.0), &SCALE);
         self.offset_x = clamp_to(self.offset_x, &OFFSET);
         self.offset_y = clamp_to(self.offset_y, &OFFSET);
         let l = &mut self.lines;
@@ -726,11 +887,13 @@ impl Crosshair {
             l.grade.sanitize();
         }
         let img = &mut self.image;
-        img.scale = clamp_to(finite(img.scale, 1.0), &IMAGE_SCALE);
+        img.scale = clamp_to(finite_or(img.scale, 1.0), &IMAGE_SCALE);
         match img.bytes().as_deref().and_then(ImageLayer::png_size) {
             Some(size) => img.size = size,
             None => *img = ImageLayer::default(),
         }
+        self.layers.truncate(MAX_LAYERS);
+        self.layers.iter_mut().for_each(Layer::sanitize);
         // Scale may only enlarge a crosshair up to about the reach an unscaled one can have,
         // so a hostile share code cannot blow up the texture.
         let reach = self.reach() as f32;
@@ -739,13 +902,15 @@ impl Crosshair {
         }
     }
 
-    /// Distance from the center to the farthest drawn pixel at scale 1, without rotation or offset.
+    /// Distance from the center to the farthest drawn pixel at scale 1, without rotation
+    /// or the crosshair's offset (layer offsets count).
     fn reach(&self) -> u32 {
         let lines = self.lines.gap + self.lines.length + self.lines.thickness + self.lines.outline.width();
         let ring = self.ring.radius + self.ring.thickness + self.ring.outline.width();
         let dot = self.dot.size + self.dot.outline.width();
         let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
-        lines.max(ring).max(dot).max(image)
+        let layers = self.layers.iter().map(Layer::reach).max().unwrap_or(0);
+        lines.max(ring).max(dot).max(image).max(layers)
     }
 
     /// Half the side of a square that holds the whole crosshair, offset included.
@@ -775,6 +940,11 @@ impl Crosshair {
             px(&mut o.thickness, 1);
         }
         c.image.scale *= s;
+        for l in &mut c.layers {
+            l.scale_sizes(s);
+            l.offset_x = (l.offset_x as f32 * s).round() as i32;
+            l.offset_y = (l.offset_y as f32 * s).round() as i32;
+        }
         c
     }
 
@@ -786,15 +956,22 @@ impl Crosshair {
         for color in [&mut c.lines.color, &mut c.lines.outline.color, &mut c.dot.color, &mut c.dot.outline.color, &mut c.ring.color, &mut c.ring.outline.color] {
             inv(color);
         }
+        for l in &mut c.layers {
+            inv(&mut l.color);
+            inv(&mut l.outline.color);
+        }
         c
     }
 
-    /// The color the eye reads as the crosshair's: the lines, else the dot, else the ring.
+    /// The color the eye reads as the crosshair's: the lines, else the dot, else the
+    /// ring, else the first shown layer.
     pub fn main_color(&self) -> Rgba {
         if self.lines.visible() {
             self.lines.color
         } else if self.dot.enabled {
             self.dot.color
+        } else if let Some(l) = self.layers.iter().find(|l| l.visible).filter(|_| !self.ring.enabled) {
+            l.color
         } else {
             self.ring.color
         }
@@ -1143,6 +1320,13 @@ mod tests {
         c.lines = Lines { length: *LINE_LENGTH.end(), thickness: *LINE_THICKNESS.end(), gap: *LINE_GAP.end(), outline: o, ..Lines::default() };
         c.dot = Dot { size: *DOT_SIZE.end(), outline: o, ..Dot::default() };
         c.ring = Ring { radius: *RING_RADIUS.end(), thickness: *RING_THICKNESS.end(), outline: o, ..Ring::default() };
+        let at = |shape| Layer { shape, outline: o, rotation: 359.5, offset_x: *LAYER_OFFSET.start(), offset_y: *LAYER_OFFSET.end(), ..Layer::default() };
+        c.layers = vec![
+            at(Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() }),
+            at(Shape::Dot { size: *DOT_SIZE.end() }),
+            at(Shape::Ring { radius: *LAYER_SIZE.end(), thickness: *RING_THICKNESS.end() }),
+            at(Shape::Rect { width: *RECT_SIDE.end(), height: *RECT_SIDE.start() }),
+        ];
         let before = c.clone();
         c.sanitize();
         assert_eq!(c, before);
@@ -1158,6 +1342,49 @@ mod tests {
         let mut cfg = Config { sonar, ..Config::default() };
         cfg.sanitize();
         assert_eq!(cfg.sonar, sonar);
+    }
+
+    #[test]
+    fn old_configs_and_codes_load_without_layers() {
+        let cfg: Config = serde_json::from_str(r#"{"profiles":[{"name":"Old","lines":{"gap":2}}]}"#).unwrap();
+        assert!(cfg.profiles[0].layers.is_empty());
+        let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","scale":1.5}"#));
+        assert!(Crosshair::from_share_code(&old).unwrap().layers.is_empty());
+    }
+
+    #[test]
+    fn layers_are_shared() {
+        let c = Crosshair {
+            layers: vec![
+                Layer { name: "Ring".into(), shape: Shape::Ring { radius: 20, thickness: 2 }, offset_x: -7, rotation: 30.0, opacity: 0.5, ..Layer::default() },
+                Layer { visible: false, shape: Shape::Rect { width: 9, height: 3 }, color: [255, 0, 0, 128], ..Layer::default() },
+            ],
+            ..Crosshair::default()
+        };
+        assert_eq!(Crosshair::from_share_code(&c.to_share_code()).unwrap(), c);
+    }
+
+    #[test]
+    fn layers_are_clamped_and_cannot_blow_up_the_texture() {
+        let huge = Layer {
+            name: "x".repeat(100),
+            shape: Shape::Cross { length: u32::MAX, thickness: u32::MAX, gap: u32::MAX },
+            outline: Outline { thickness: u32::MAX, ..Outline::default() },
+            offset_x: i32::MIN,
+            offset_y: i32::MAX,
+            rotation: f32::NAN,
+            opacity: 9.0,
+            ..Layer::default()
+        };
+        let mut c = Crosshair { scale: *SCALE.end(), layers: vec![huge; 40], ..Crosshair::default() };
+        c.sanitize();
+        assert_eq!(c.layers.len(), MAX_LAYERS);
+        let l = &c.layers[0];
+        assert_eq!(l.shape, Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() });
+        assert_eq!((l.offset_x, l.offset_y, l.rotation, l.opacity), (*LAYER_OFFSET.start(), *LAYER_OFFSET.end(), 0.0, 1.0));
+        assert_eq!((l.outline.thickness, l.name.chars().count()), (*OUTLINE.end(), 32));
+        assert!(c.reach() as f32 * c.scale <= MAX_SCALED_REACH + 0.5, "scale capped: {}", c.scale);
+        assert!(c.reach() as f32 <= MAX_SCALED_REACH, "a layer at every limit fits unscaled");
     }
 
     #[test]

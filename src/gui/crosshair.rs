@@ -102,6 +102,7 @@ impl App {
                                 ui.set_width(col);
                                 dot_and_ring_editor(ui, c);
                                 self.image_editor(ui, c);
+                                self.layers_editor(ui, c);
                             });
                         });
                     } else {
@@ -111,6 +112,7 @@ impl App {
                         lines_editor(ui, c);
                         dot_and_ring_editor(ui, c);
                         self.image_editor(ui, c);
+                        self.layers_editor(ui, c);
                     }
                     ui.add_space(theme::SP_4);
                 });
@@ -222,7 +224,7 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     });
 }
 
-fn outline(ui: &mut Ui, o: &mut Outline) {
+pub(super) fn outline(ui: &mut Ui, o: &mut Outline) {
     ui.label(t("Outline", "Umrandung"));
     ui.horizontal(|ui| {
         ui.checkbox(&mut o.enabled, "");

@@ -1,7 +1,7 @@
 //! CPU rendering of the crosshair and the zoom, inversion and filter lenses.
 //! Output is tiny-skia's premultiplied RGBA.
 
-use crate::config::{ColorGrade, ColorVision, Crosshair, DotShape, Lens, LensShape, Outline, Rgba, Sonar};
+use crate::config::{ColorGrade, ColorVision, Crosshair, DotShape, Layer, Lens, LensShape, Outline, Rgba, Shape, Sonar};
 use tiny_skia::{FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 fn paint(c: Rgba) -> Paint<'static> {
@@ -113,6 +113,47 @@ fn draw_image(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
     pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality, ..PixmapPaint::default() }, t, None);
 }
 
+/// The layers over the rest, first to last, each drawn alone (see [`layer`]) and laid
+/// on at its offset, which turns with the crosshair, with its own opacity.
+fn draw_layers(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
+    let (sin, cos) = c.rotation.to_radians().sin_cos();
+    for l in c.layers.iter().filter(|l| l.visible && l.opacity > 0.0) {
+        let alone = layer(l, c.rotation);
+        let (x, y) = (l.offset_x as f32, l.offset_y as f32);
+        let (x, y) = ((x * cos - y * sin).round() as i32, (x * sin + y * cos).round() as i32);
+        let half = alone.width() as i32 / 2;
+        // Whole-pixel position and nearest: a plain copy, no resampling.
+        let paint = PixmapPaint { opacity: l.opacity, quality: FilterQuality::Nearest, ..PixmapPaint::default() };
+        pm.draw_pixmap(cx + x - half, cy + y - half, alone.as_ref(), &paint, Transform::identity(), None);
+    }
+}
+
+/// Layer `l` alone, turned `turn` degrees more, around the middle pixel of an odd-sided
+/// pixmap that just holds it.
+fn layer(l: &Layer, turn: f32) -> Pixmap {
+    let rotation = (l.rotation + turn).rem_euclid(360.0);
+    match l.shape {
+        Shape::Rect { width, height } => {
+            let ext = (l.shape_reach() as f32 * 1.42).ceil() as i32 + 2;
+            let mut pm = Pixmap::new(2 * ext as u32 + 1, 2 * ext as u32 + 1).expect("layer sizes are clamped");
+            // Each side parity-centered, so the edges stay sharp unturned.
+            let at = Transform::from_rotate(rotation).post_translate(ext as f32 + parity_offset(width), ext as f32 + parity_offset(height));
+            let (w, h) = (width as f32 / 2.0, height as f32 / 2.0);
+            let r = [-w, -h, w, h];
+            if let Some(ow) = outline_width(&l.outline)
+                && let Some(o) = grow(r, ow)
+            {
+                pm.fill_rect(o, &paint(l.outline.color), at, None);
+            }
+            if let Some(f) = grow(r, 0.0) {
+                pm.fill_rect(f, &paint(l.color), at, None);
+            }
+            pm
+        }
+        _ => crosshair(&Crosshair { rotation, ..l.part().expect("cross, dot and circle have a part") }),
+    }
+}
+
 /// Whether a crosshair should switch to (or stay with) its inverted colors over a
 /// background of luma `bg`, its own main color having luma `main` (both 0..=1).
 /// Switching needs a clear margin, so a background near the middle does not flicker.
@@ -131,6 +172,7 @@ pub fn crosshair(c: &Crosshair) -> Pixmap {
     let (cx, cy) = (ext + c.offset_x, ext + c.offset_y);
     draw_image(&mut pm, c, cx, cy);
     draw(&mut pm, c, cx, cy);
+    draw_layers(&mut pm, c, cx, cy);
     // Opacity on the finished layer, so outline and fill do not show through each other.
     if c.opacity < 1.0 {
         for b in pm.data_mut() {
@@ -600,6 +642,56 @@ mod tests {
         let big = Crosshair { scale: 2.0, ..c.clone() };
         assert_eq!(reach(&big), 2 * reach(&c));
         assert_eq!(crosshair(&big).width() % 2, 1, "odd side keeps the middle pixel");
+    }
+
+    /// A crosshair with only `layers`.
+    fn only(layers: Vec<crate::config::Layer>) -> Crosshair {
+        Crosshair { lines: crate::config::Lines { enabled: false, ..Default::default() }, layers, ..Crosshair::default() }
+    }
+
+    #[test]
+    fn a_layer_sits_at_its_offset_with_its_own_opacity() {
+        use crate::config::Layer;
+        let off = Outline { enabled: false, ..Outline::default() };
+        let red = Layer { shape: Shape::Rect { width: 3, height: 1 }, color: [255, 0, 0, 255], outline: off, offset_x: 5, offset_y: -4, ..Layer::default() };
+        let pm = crosshair(&only(vec![red.clone()]));
+        let m = pm.width() as i32 / 2;
+        for x in m + 4..=m + 6 {
+            assert_eq!(px(&pm, x, m - 4), [255, 0, 0, 255], "odd width: centered on the pixel 5 right, 4 up");
+        }
+        for (x, y) in [(m + 3, m - 4), (m + 7, m - 4), (m + 5, m - 3), (m + 5, m - 5), (m, m)] {
+            assert_eq!(px(&pm, x, y)[3], 0, "nothing at {x},{y}");
+        }
+        let faint = crosshair(&only(vec![Layer { opacity: 0.5, ..red }]));
+        assert_eq!(px(&faint, m + 5, m - 4), [128, 0, 0, 128]);
+    }
+
+    #[test]
+    fn layers_turn_and_scale_with_the_crosshair() {
+        use crate::config::Layer;
+        let off = Outline { enabled: false, ..Outline::default() };
+        // 1 px square 10 right; turned 90 degrees clockwise at 2x it is 2 px wide, 20 below.
+        let dot = Layer { shape: Shape::Rect { width: 1, height: 1 }, color: [255, 0, 0, 255], outline: off, offset_x: 10, ..Layer::default() };
+        let pm = crosshair(&Crosshair { rotation: 90.0, scale: 2.0, ..only(vec![dot]) });
+        let m = pm.width() as i32 / 2;
+        // Even size: centered on the pixel corner, so it covers m - 1 and m.
+        for (x, y) in [(m - 1, m + 19), (m, m + 19), (m - 1, m + 20), (m, m + 20)] {
+            assert!(px(&pm, x, y)[3] > 250, "drawn at {x},{y}: {:?}", px(&pm, x, y));
+        }
+        assert_eq!(px(&pm, m + 20, m)[3], 0, "not where it was unturned");
+        assert_eq!(px(&pm, m + 1, m + 20)[3], 0);
+
+        // A layer at the offset and size limits is not cut off at 2x.
+        let cross = Layer { shape: Shape::Cross { length: 100, thickness: 2, gap: 100 }, outline: Outline { thickness: 1, ..off }, offset_x: 150, ..Layer::default() };
+        let mut c = Crosshair { scale: 2.0, ..only(vec![Layer { outline: Outline { enabled: true, ..cross.outline }, ..cross }]) };
+        c.sanitize();
+        assert_eq!(c.scale, 2.0);
+        let pm = crosshair(&c);
+        let m = pm.width() as i32 / 2;
+        let last = (m..pm.width() as i32).rev().find(|&x| px(&pm, x, m)[3] > 0).unwrap();
+        // Offset 300, arm end 400, outline 2: the last pixel is 701 past the middle one.
+        assert_eq!(last - m, 701);
+        assert!(last < pm.width() as i32 - 1, "room to spare");
     }
 
     const SCREEN: (i32, i32) = (1280, 720);

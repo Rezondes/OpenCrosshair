@@ -1,9 +1,11 @@
 //! Settings window. Closing it only hides it; the overlay and tray icon keep running.
 //! This file holds the app state, the frame loop and small shared widgets;
-//! `chrome` holds the window frame, `profiles` the sidebar, `crosshair` and `pages` the pages.
+//! `chrome` holds the window frame, `profiles` the sidebar, `crosshair` and `pages` the pages,
+//! `layers` the layer editor on the crosshair page.
 
 mod chrome;
 mod crosshair;
+mod layers;
 mod pages;
 mod profiles;
 
@@ -42,6 +44,8 @@ pub struct App {
     /// profile switch (F6/F7, tray) meanwhile cannot change what gets deleted.
     confirm_delete: Option<usize>,
     autostart: Option<bool>,
+    /// Layer selected in the layer editor; may point past the list after a profile switch.
+    layer: usize,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
 }
@@ -63,6 +67,7 @@ impl App {
             binding: None,
             confirm_delete: None,
             autostart: None,
+            layer: 0,
             start_hidden,
         }
     }

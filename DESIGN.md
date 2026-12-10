@@ -72,7 +72,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 ## Layout
 
 - Sidebar 230 px, fixed. Window minimum 860 x 560.
-- Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits.
+- Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits. The layer cards come last in the editor (second column when split): the layer list, then the selected layer's card.
 - Lens page: the per-profile switch, the fade slider and the smooth zoom switch on top, then two rows of two cards (zoom and inversion; filter lens and filter look) side by side from 860 px of content width, stacked below that; each at most 520 px wide. The filter look card shows presets, color vision aid, hue highlight and motion highlight (with a `DANGER` warning while it is on); the sliders sit in a collapsed "Fine tuning" section.
 - Hotkeys, Share, General: content at most 760 px wide; longer lines are harder to scan.
 - General page: the settings card, then the sonar card with its switch in the title row; while it is on, a `DANGER` warning and its sliders show below.
@@ -89,6 +89,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 - **Tab bar**: icon + label per page in Bahnschrift 16, `TEXT` when active and `TEXT_MUTED` otherwise, a 3 px `ACCENT` pill under the active tab that slides between tabs.
 - **Profile row**: 30 px (42 px with a bound game, shown below the name with a game icon); active row `ACCENT` 16 % over `BG` with a 3 px `ACCENT` bar at the left.
 - **Card**: `SURFACE`, `R_CARD`, `SHADOW_CARD`, 12 px inner margin, a semibold title row with an optional switch.
+- **Layer list**: a card titled "Layers" with "Add layer" (menu of kinds) at the right of the title. Rows of 30 px, topmost layer first, like a stack: a checkbox (shown), the name (`TEXT_MUTED` while hidden) and the kind in small `TEXT_MUTED` at the right. Rows rest on `SURFACE`, hover to `RAISED`; the selected row is `ACCENT` 16 % over `SURFACE` with the 3 px bar. Below: move up, move down and duplicate as icon buttons; "Delete layer" as a quiet `DANGER` button at the far right, apart from the rest.
 - **Preview**: the signature element. A card with the crosshair at 4x on a chosen backdrop, with faint centre guides (on by default) through the true centre, so centring is visible at a glance.
 
 ## Voice
