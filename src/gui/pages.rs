@@ -10,15 +10,30 @@ use crate::{render, system};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, pos2, vec2};
 
 impl App {
+    /// A row of a three-column key grid: label, key button, clear button.
     pub(super) fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
         ui.label(label);
+        self.key_field(ui, target, key, None);
+        ui.end_row();
+    }
+
+    /// The key button and its clear button. `width`: both together exactly this wide, the
+    /// key name cut to fit; without it the key button is at least 220 px and grows.
+    pub(super) fn key_field(&mut self, ui: &mut Ui, target: Bind, key: &mut Hotkey, width: Option<f32>) {
         let listening = self.binding.as_ref().is_some_and(|(b, _)| *b == target);
         let text = if listening { t("Press keys... (Esc or click cancels)", "Tasten drücken... (Esc oder Klick bricht ab)").to_string() } else { input::hotkey_name(key) };
         // Several actions on one press stay allowed; the key shows in the warning color.
         let others = if listening { vec![] } else { target.sharing(&self.bound) };
         let text = if others.is_empty() { RichText::new(text) } else { RichText::new(text).color(theme::WARNING) };
         let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), text);
-        let resp = ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0)));
+        let button = egui::Button::new(label).selected(listening);
+        let resp = match width {
+            None => ui.add(button.min_size(vec2(220.0, 0.0))),
+            Some(w) => {
+                let w = w - theme::icon_only_width(ui) - ui.spacing().item_spacing.x;
+                ui.add_sized(vec2(w, ui.spacing().interact_size.y), button.truncate())
+            }
+        };
         let resp = if others.is_empty() { resp } else { resp.on_hover_text(format!("{} {}", t("Also:", "Auch:"), self.bind_names(&others))) };
         if resp.clicked() {
             self.binding = Some((target, Capture::new()));
@@ -26,7 +41,6 @@ impl App {
         if ui.add_enabled_ui(key.key != 0, |ui| theme::icon_only_button(ui, icon::DELETE, t("Clear", "Entfernen"))).inner.clicked() {
             *key = Hotkey::default();
         }
-        ui.end_row();
     }
 
     pub(super) fn hotkeys_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {

@@ -106,6 +106,7 @@ pub mod icon {
     pub const UNDO: char = '\u{E7A7}';
     pub const REDO: char = '\u{E7A6}';
     pub const RESET: char = '\u{E72C}';
+    pub const CHEVRON_DOWN: char = '\u{E70D}';
 }
 
 pub fn display_family() -> FontFamily {
@@ -253,6 +254,11 @@ pub fn icon_text(c: char, size: f32) -> RichText {
 /// Icon without a label; the tooltip names the action.
 pub fn icon_only_button(ui: &mut Ui, icon: char, tip: &str) -> Response {
     ui.add(egui::Button::new(icon_text(icon, ICON_SIZE))).on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
+/// Width of an [`icon_only_button`], for fields that share FIELD_W with one.
+pub fn icon_only_width(ui: &Ui) -> f32 {
+    ICON_SIZE + 2.0 * ui.spacing().button_padding.x
 }
 
 /// Icon + label in the default (RAISED) style.

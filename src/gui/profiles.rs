@@ -66,10 +66,13 @@ impl App {
                 cfg.swap_profiles(i, i + 1);
             }
             let can = n > 1;
-            let tip = if can { t("Asks before deleting.", "Fragt vor dem Löschen nach.") } else { t("The last profile cannot be deleted.", "Das letzte Profil kann nicht gelöscht werden.") };
-            if ui.add_enabled_ui(can, |ui| theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete profile...", "Profil löschen..."))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-                self.confirm_delete = Some(cfg.active);
-            }
+            let tip = if can { t("Delete profile. Asks before deleting.", "Profil löschen. Fragt vor dem Löschen nach.") } else { t("The last profile cannot be deleted.", "Das letzte Profil kann nicht gelöscht werden.") };
+            // Apart from the moves, at the far end.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled_ui(can, |ui| theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete...", "Löschen..."))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                    self.confirm_delete = Some(cfg.active);
+                }
+            });
         });
     }
 

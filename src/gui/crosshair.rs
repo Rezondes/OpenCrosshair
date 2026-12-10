@@ -167,9 +167,13 @@ impl App {
             }
         });
         if !c.image.png.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(format!("{}x{} px, {}", c.image.size.0, c.image.size.1, t("scale", "Skalierung")));
+            form_grid("image").show(ui, |ui| {
+                ui.label(t("Size", "Größe"));
+                ui.label(RichText::new(format!("{} x {} px", c.image.size.0, c.image.size.1)).color(theme::TEXT_MUTED));
+                ui.end_row();
+                ui.label(t("Scale", "Skalierung"));
                 c.image.scale.edit(|v| ui.add(egui::Slider::new(v, config::IMAGE_SCALE).suffix("x").step_by(0.05)));
+                ui.end_row();
             });
         }
         });
@@ -194,19 +198,18 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
             "The lines move apart by this many pixels while a movement key (moving) or the fire key (firing) is held, and ease back when released. The keys are set on the Hotkeys tab. Only shown on the overlay.",
             "Die Linien gehen um so viele Pixel auseinander, solange eine Bewegungstaste (Bewegen) oder die Schusstaste (Schießen) gedrückt ist, und gleiten beim Loslassen zurück. Die Tasten stehen im Tab Hotkeys. Nur im Overlay zu sehen.",
         ));
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut s.enabled, "");
-            ui.spacing_mut().slider_width = 70.0;
-            ui.add_enabled(s.enabled, egui::Slider::new(&mut s.amount, config::SPREAD).suffix(" px"));
-        });
+        ui.checkbox(&mut s.enabled, t("On", "An"));
         ui.end_row();
         if s.enabled {
+            sub_label(ui, t("Amount", "Weite"));
+            ui.add(egui::Slider::new(&mut s.amount, config::SPREAD).suffix(" px"));
+            ui.end_row();
+            let tip = t("Keys set on the Hotkeys tab", "Tasten im Tab Hotkeys");
+            sub_label(ui, t("When", "Wann"));
+            ui.checkbox(&mut s.on_move, format!("{} ({})", t("moving", "Bewegen"), input::hotkey_names(&keys.movement))).on_hover_text(tip);
+            ui.end_row();
             ui.label("");
-            ui.horizontal(|ui| {
-                let tip = t("Keys set on the Hotkeys tab", "Tasten im Tab Hotkeys");
-                ui.checkbox(&mut s.on_move, format!("{} ({})", t("moving", "Bewegen"), input::hotkey_names(&keys.movement))).on_hover_text(tip);
-                ui.checkbox(&mut s.on_fire, format!("{} ({})", t("firing", "Schießen"), input::hotkey_names(&[keys.fire]))).on_hover_text(tip);
-            });
+            ui.checkbox(&mut s.on_fire, format!("{} ({})", t("firing", "Schießen"), input::hotkey_names(&[keys.fire]))).on_hover_text(tip);
             ui.end_row();
         }
     });
@@ -256,18 +259,30 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     }
 }
 
+/// The outline switch, and while it is on its width and color in rows below it.
 pub(super) fn outline(ui: &mut Ui, o: &mut Outline) {
     ui.label(t("Outline", "Umrandung"));
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut o.enabled, "");
-        ui.spacing_mut().slider_width = 70.0;
-        o.thickness.edit(|v| ui.add_enabled(o.enabled, egui::Slider::new(v, config::OUTLINE)));
-        ui.add_enabled_ui(o.enabled, |ui| {
+    ui.checkbox(&mut o.enabled, t("Show", "Anzeigen"));
+    ui.end_row();
+    if o.enabled {
+        sub_label(ui, t("Width", "Breite"));
+        o.thickness.edit(|v| ui.add(egui::Slider::new(v, config::OUTLINE)));
+        ui.end_row();
+        sub_label(ui, t("Color", "Farbe"));
+        ui.horizontal(|ui| {
             ui.color_edit_button_srgba_unmultiplied(&mut o.color);
             adaptive_toggle(ui, &mut o.adaptive);
         });
+        ui.end_row();
+    }
+}
+
+/// The label of a row that belongs to the switch above it: indented and muted.
+fn sub_label(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(theme::SP_3);
+        ui.label(RichText::new(text).color(theme::TEXT_MUTED));
     });
-    ui.end_row();
 }
 
 /// A part's color picker, with the toggle that makes it follow the background.
@@ -305,10 +320,11 @@ fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, changed: bool
 }
 
 /// A form grid whose label column is at least FORM_LABEL_W wide, so the controls of
-/// the cards stacked on this page start at one x. Only for two-column grids: the
-/// least width holds for every column.
+/// the cards stacked on this page start at one x, and whose text wraps at FIELD_W, so
+/// a long checkbox label stays in its card. Only for two-column grids: both bounds
+/// hold for every column.
 pub(super) fn form_grid(id: &str) -> egui::Grid {
-    theme::form_grid(id).min_col_width(theme::FORM_LABEL_W)
+    theme::form_grid(id).min_col_width(theme::FORM_LABEL_W).max_col_width(theme::FIELD_W)
 }
 
 impl App {
@@ -320,11 +336,27 @@ impl App {
             ui.label(t("Name", "Name"));
             ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(theme::FIELD_W));
             ui.end_row();
-            ui.label(t("Games", "Spiele")).on_hover_text(t(
-                "This profile turns on by itself when one of these programs comes to the front.",
-                "Dieses Profil wird automatisch aktiv, wenn eines dieser Programme in den Vordergrund kommt.",
+            games_rows(ui, &mut c.games);
+            ui.label(t("Monitor", "Monitor")).on_hover_text(t(
+                "The monitor this profile shows on. \"Following the game\" on the General tab still wins while a game is in front.",
+                "Der Monitor, auf dem dieses Profil erscheint. \"Dem Monitor des Spiels folgen\" im Tab Allgemein gewinnt trotzdem, solange ein Spiel im Vordergrund ist.",
             ));
-            ui.vertical(|ui| games_editor(ui, &mut c.games));
+            let monitors = crate::system::monitors();
+            let same = t("Same as on the General tab", "Wie im Tab Allgemein");
+            let shown = monitors.iter().position(|m| m.name == c.monitor).map_or_else(
+                || if c.monitor.is_empty() { same.to_string() } else { t("Not connected", "Nicht angeschlossen").to_string() },
+                |i| super::pages::monitor_label(i, &monitors[i]),
+            );
+            egui::ComboBox::from_id_salt("profile_monitor").selected_text(shown).width(theme::FIELD_W).truncate().show_ui(ui, |ui| {
+                ui.selectable_value(&mut c.monitor, String::new(), same);
+                for (i, m) in monitors.iter().enumerate() {
+                    let resp = ui.selectable_value(&mut c.monitor, m.name.clone(), super::pages::monitor_label(i, m));
+                    self.identify_on_hover(&resp, m, i);
+                }
+            });
+            ui.end_row();
+            ui.label(t("Key", "Taste"));
+            ui.horizontal(|ui| self.key_field(ui, Bind::Profile(i), &mut c.hotkey, Some(theme::FIELD_W)));
             ui.end_row();
             ui.label(t("Cycling", "Durchschalten"));
             let keys_named = format!("{} / {}", input::hotkey_name(&keys.next_profile), input::hotkey_name(&keys.prev_profile));
@@ -348,78 +380,78 @@ impl App {
             ui.checkbox(&mut c.hide_while_aiming, label);
             ui.end_row();
         });
-        form_grid("profile_monitor").show(ui, |ui| {
-            ui.label(t("Monitor", "Monitor")).on_hover_text(t(
-                "The monitor this profile shows on. \"Following the game\" on the General tab still wins while a game is in front.",
-                "Der Monitor, auf dem dieses Profil erscheint. \"Dem Monitor des Spiels folgen\" im Tab Allgemein gewinnt trotzdem, solange ein Spiel im Vordergrund ist.",
-            ));
-            let monitors = crate::system::monitors();
-            let same = t("Same as on the General tab", "Wie im Tab Allgemein");
-            let shown = monitors.iter().position(|m| m.name == c.monitor).map_or_else(
-                || if c.monitor.is_empty() { same.to_string() } else { t("Not connected", "Nicht angeschlossen").to_string() },
-                |i| super::pages::monitor_label(i, &monitors[i]),
-            );
-            egui::ComboBox::from_id_salt("profile_monitor").selected_text(shown).width(theme::FIELD_W).show_ui(ui, |ui| {
-                ui.selectable_value(&mut c.monitor, String::new(), same);
-                for (i, m) in monitors.iter().enumerate() {
-                    let resp = ui.selectable_value(&mut c.monitor, m.name.clone(), super::pages::monitor_label(i, m));
-                    self.identify_on_hover(&resp, m, i);
-                }
-            });
-            ui.end_row();
-        });
-        // Three columns like every key row: label, key, clear.
-        egui::Grid::new("profile_key").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-            self.key_button(ui, t("Key", "Taste"), Bind::Profile(i), &mut c.hotkey);
-        });
         });
     }
 }
 
-/// The profile's games: one row per exe to edit or remove, then ways to add one.
-fn games_editor(ui: &mut Ui, games: &mut Vec<String>) {
+/// The profile's games as rows of a form grid: one per exe to edit or remove, then a menu
+/// of ways to add one. "Games" labels the first row.
+fn games_rows(ui: &mut Ui, games: &mut Vec<String>) {
+    let label = |ui: &mut Ui, first: bool| {
+        if first {
+            ui.label(t("Games", "Spiele")).on_hover_text(t(
+                "This profile turns on by itself when one of these programs comes to the front.",
+                "Dieses Profil wird automatisch aktiv, wenn eines dieser Programme in den Vordergrund kommt.",
+            ));
+        } else {
+            ui.label("");
+        }
+    };
     let mut remove = None;
     for (i, g) in games.iter_mut().enumerate() {
+        label(ui, i == 0);
         ui.horizontal(|ui| {
             // With the remove button, as wide as one form control.
-            let w = theme::FIELD_W - (theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x) - ui.spacing().item_spacing.x;
+            let w = theme::FIELD_W - theme::icon_only_width(ui) - ui.spacing().item_spacing.x;
             ui.add(egui::TextEdit::singleline(g).desired_width(w).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
             if theme::icon_only_button(ui, icon::DELETE, t("Remove", "Entfernen")).clicked() {
                 remove = Some(i);
             }
         });
+        ui.end_row();
     }
     if let Some(i) = remove {
         games.remove(i);
     }
-    if games.len() >= config::MAX_GAMES {
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        if theme::icon_only_button(ui, icon::ADD, t("Type a name", "Namen eintippen")).clicked() {
-            games.push(String::new());
-        }
-        if theme::icon_button(ui, icon::OPEN, t("Add from file...", "Aus Datei...")).clicked()
-            && let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
-            && let Some(name) = path.file_name()
-        {
-            add_game(games, name.to_string_lossy().to_lowercase());
-        }
-        ui.menu_button((theme::icon_text(icon::GAME, theme::ICON_SIZE), RichText::new(t("Add running program...", "Laufendes Programm..."))), |ui| {
-            let running = running_programs(ui);
-            if running.is_empty() {
-                ui.label(RichText::new(t("No program with a window found.", "Kein Programm mit Fenster gefunden.")).color(theme::TEXT_MUTED));
+    label(ui, games.is_empty());
+    let room = games.len() < config::MAX_GAMES;
+    let full = format!("{} {}.", t("At most", "Höchstens"), config::MAX_GAMES);
+    let button = egui::Button::new((theme::icon_text(icon::ADD, theme::ICON_SIZE), RichText::new(t("Add game", "Spiel hinzufügen"))))
+        .right_text(theme::icon_text(icon::CHEVRON_DOWN, 10.0))
+        .min_size(vec2(theme::FIELD_W, 0.0));
+    ui.add_enabled_ui(room, |ui| {
+        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            if theme::icon_button(ui, icon::ADD, t("Type a name", "Namen eintippen")).clicked() {
+                games.push(String::new());
+                ui.close();
             }
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for name in running {
-                    if ui.button(&name).clicked() {
-                        add_game(games, name);
-                        ui.close();
-                    }
+            if theme::icon_button(ui, icon::OPEN, t("From file...", "Aus Datei...")).clicked() {
+                ui.close();
+                if let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
+                    && let Some(name) = path.file_name()
+                {
+                    add_game(games, name.to_string_lossy().to_lowercase());
                 }
+            }
+            ui.menu_button((theme::icon_text(icon::GAME, theme::ICON_SIZE), RichText::new(t("Running program", "Laufendes Programm"))), |ui| {
+                let running = running_programs(ui);
+                if running.is_empty() {
+                    ui.label(RichText::new(t("No program with a window found.", "Kein Programm mit Fenster gefunden.")).color(theme::TEXT_MUTED));
+                }
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for name in running {
+                        if ui.button(&name).clicked() {
+                            add_game(games, name);
+                            ui.close();
+                        }
+                    }
+                });
             });
-        });
-    });
+        })
+    })
+    .response
+    .on_disabled_hover_text(full);
+    ui.end_row();
 }
 
 fn add_game(games: &mut Vec<String>, name: String) {
