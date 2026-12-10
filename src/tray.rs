@@ -40,8 +40,10 @@ fn add_icon(hwnd: HWND) {
         let mut nid = icon_data(hwnd);
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        // Resource 1 is the app icon embedded by build.rs.
-        nid.hIcon = LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) as HICON;
+        // Resource 1 is the app icon embedded by build.rs. LR_SHARED: Windows owns the
+        // handle and hands back the same one, so re-adding after an Explorer restart
+        // does not leak an icon each time.
+        nid.hIcon = LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED) as HICON;
         write_tip(&mut nid, "OpenCrosshair");
         Shell_NotifyIconW(NIM_ADD, &nid);
     }
