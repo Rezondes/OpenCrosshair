@@ -9,7 +9,7 @@
 mod gpu;
 mod win;
 
-use crate::config::{Config, Hotkey, KeyMode, Lens};
+use crate::config::{self, Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State};
 use crate::render::{self, Pipeline};
@@ -69,6 +69,12 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
     lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
     lens_key(keys, &filter, &all, m, &mut st.filter_on, act);
+    let notches = input::wheel::take_notches();
+    if notches != 0 {
+        let z = &mut st.cfg.zoom;
+        z.factor = (z.factor + 0.25 * notches as f32).clamp(*config::ZOOM_FACTOR.start(), *config::ZOOM_FACTOR.end());
+        st.mark_changed();
+    }
     fired(&h.open_settings)
 }
 
@@ -193,6 +199,7 @@ pub fn run(shared: Arc<Shared>) {
         let zoom = (zoom_on && lenses_allowed).then_some(&cfg.zoom);
         let invert = (invert_on && lenses_allowed).then_some(&cfg.invert);
         let filter = (filter_on && lenses_allowed).then_some(&cfg.filter);
+        input::wheel::set_active(zoom.is_some() && cfg.zoom_wheel);
         let on = Pipeline { zoom, invert, filter, grade: cfg.grade, levels, opacity: 1.0 };
         fade = fade_toward(fade, !on.is_empty(), last_tick.elapsed().as_secs_f32(), cfg.lens_fade_ms);
         last_tick = Instant::now();

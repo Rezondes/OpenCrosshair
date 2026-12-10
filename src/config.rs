@@ -488,6 +488,8 @@ pub struct Config {
     pub grade: ColorGrade,
     /// How long the lenses take to fade in and out.
     pub lens_fade_ms: u32,
+    /// The mouse wheel changes the magnification while the zoom lens is on.
+    pub zoom_wheel: bool,
     pub hotkeys: Hotkeys,
     /// Hide the crosshair from OBS, screenshots and other capture.
     pub hide_from_capture: bool,
@@ -508,6 +510,7 @@ impl Default for Config {
             filter: Lens { shape: LensShape::Rect, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             grade: ColorGrade::default(),
             lens_fade_ms: 80,
+            zoom_wheel: true,
             hotkeys: Hotkeys::default(),
             hide_from_capture: false,
             only_in_games: false,

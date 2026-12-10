@@ -12,7 +12,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
 - Three lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
-  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope
+  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification
   - Color inversion
   - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten, color vision aids, Highlight red) plus auto contrast, contrast, brightness, mid tones, saturation, sharpness, a color vision aid (protan, deutan, tritan) and a hue highlight that keeps one hue vivid and grays out the rest
 - Lenses fade in and out (0 to 300 ms, 80 ms by default)
@@ -69,6 +69,7 @@ Share codes contain the crosshair including its image, but never the game bindin
 - A game whose anti-cheat protects its process may not be recognized for game profiles.
 - The lenses are excluded from screen capture (they would otherwise capture themselves). They never show up in OBS or screenshots. While a lens is on, or while adaptive color is on, the crosshair is hidden from capture as well.
 - Adaptive color reads the screen behind the crosshair about ten times a second (a small GDI capture).
+- Wheel zooming uses a low-level mouse hook, installed the first time the zoom lens comes on; while the lens is on, the program in front does not see the wheel. Some anti-cheat systems dislike such hooks; turn "Mouse wheel zooms" off if in doubt.
 - The lenses normally run on the GPU at up to the monitor refresh rate, at any size. They redraw only when the screen under a lens changes; during a game that is every frame, which costs roughly 10 to 20 % of one CPU core (mostly the graphics driver), whatever the lens size. Without Desktop Duplication (Remote Desktop, a rotated monitor, some laptops with two GPUs) they fall back to GDI capture and CPU rendering: about 15 % of one CPU core for a mid-sized lens, while a lens filling a 1440p monitor takes about 50 ms per frame (20 fps). The filter's sharpness has no effect there.
 - Started with `--minimized`, the settings window shows for a single frame before it hides.
 - Some games and anti-cheat systems forbid overlays, zoom tools or visibility filters (like ReShade filters). Check the rules of the game and league before using them.
@@ -86,7 +87,7 @@ Share codes contain the crosshair including its image, but never the game bindin
 | `src/overlay/gpu.rs` | GPU lens path: Desktop Duplication, lens shader, DirectComposition window |
 | `src/tray.rs` | Tray icon and its menu |
 | `src/system.rs` | Monitors, foreground program, autostart, window focus, UTF-16 strings |
-| `src/input.rs` | Key polling, combo capture, key names |
+| `src/input.rs` | Key polling, combo capture, key names, mouse wheel hook for zooming |
 | `src/i18n.rs` | English / German switch |
 | `src/icon.rs` | App icon, drawn in code (also used by `build.rs`) |
 | `src/gui.rs` | Settings window (egui): app state, frame loop, shared widgets |

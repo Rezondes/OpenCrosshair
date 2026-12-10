@@ -69,6 +69,9 @@ impl App {
                 };
                 lens_title(ui, ic, title, color);
                 lens_editor(ui, id, lens, bind == Bind::Zoom);
+                if bind == Bind::Zoom {
+                    ui.checkbox(&mut cfg.zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
+                }
                 egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key));
             });
         });

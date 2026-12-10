@@ -191,6 +191,65 @@ fn keyboard_key_name(vk: u32) -> String {
     }
 }
 
+/// Mouse wheel steps while the zoom lens is on. Polling cannot see the wheel, so a
+/// low-level mouse hook catches it, on a thread of its own: Windows waits for that
+/// hook on every mouse event, and the overlay loop may be busy for a few ms.
+/// While active, the wheel zooms and the program in front does not see it.
+pub mod wheel {
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, WH_MOUSE_LL, WM_MOUSEWHEEL};
+
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// Raw wheel delta, 120 per notch; high-resolution wheels send less.
+    static DELTA: AtomicI32 = AtomicI32::new(0);
+    static START: Once = Once::new();
+
+    unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if code >= 0 && w == WM_MOUSEWHEEL as WPARAM && ACTIVE.load(Ordering::Relaxed) {
+                let delta = ((*(l as *const MSLLHOOKSTRUCT)).mouseData >> 16) as i16;
+                DELTA.fetch_add(delta as i32, Ordering::Relaxed);
+                return 1; // swallowed: no weapon switch while zooming
+            }
+            CallNextHookEx(std::ptr::null_mut(), code, w, l)
+        }
+    }
+
+    /// Turns wheel zooming on or off; the hook goes in on the first use.
+    pub fn set_active(on: bool) {
+        if on {
+            START.call_once(|| {
+                std::thread::spawn(|| unsafe {
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(hook), std::ptr::null_mut(), 0);
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+                });
+            });
+        }
+        if !ACTIVE.swap(on, Ordering::Relaxed) {
+            DELTA.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Whole notches turned since the last call, up positive; the rest carries over.
+    pub fn take_notches() -> i32 {
+        let notches = DELTA.load(Ordering::Relaxed) / 120;
+        DELTA.fetch_sub(notches * 120, Ordering::Relaxed);
+        notches
+    }
+    #[test]
+    fn partial_notches_carry_over() {
+        DELTA.store(250, Ordering::Relaxed);
+        assert_eq!(take_notches(), 2);
+        assert_eq!(DELTA.load(Ordering::Relaxed), 10);
+        DELTA.store(-130, Ordering::Relaxed);
+        assert_eq!(take_notches(), -1);
+        assert_eq!(DELTA.load(Ordering::Relaxed), -10);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
