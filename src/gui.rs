@@ -443,7 +443,7 @@ impl App {
                 if theme::icon_button(ui, icon::SAVE, t("Export to file...", "Als Datei exportieren...")).clicked()
                     && let Some(path) = rfd::FileDialog::new().add_filter("Crosshair", &["json"]).set_file_name(format!("{}.json", c.name)).save_file()
                 {
-                    let json = serde_json::to_string_pretty(&Crosshair { game: String::new(), ..c.clone() }).expect("crosshair serializes");
+                    let json = serde_json::to_string_pretty(&c.shareable()).expect("crosshair serializes");
                     match std::fs::write(&path, json) {
                         Ok(()) => self.ok(format!("{} {}", t("Saved", "Gespeichert:"), path.display())),
                         Err(e) => self.fail(format!("{} {e}", t("Could not save:", "Speichern fehlgeschlagen:"))),

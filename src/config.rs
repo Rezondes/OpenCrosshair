@@ -399,9 +399,13 @@ impl Crosshair {
         r + self.offset_x.abs().max(self.offset_y.abs())
     }
 
+    /// The crosshair as it leaves this machine: the game binding is personal.
+    pub fn shareable(&self) -> Crosshair {
+        Crosshair { game: String::new(), ..self.clone() }
+    }
+
     pub fn to_share_code(&self) -> String {
-        let shared = Crosshair { game: String::new(), ..self.clone() };
-        let json = serde_json::to_vec(&shared).expect("crosshair serializes");
+        let json = serde_json::to_vec(&self.shareable()).expect("crosshair serializes");
         format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(json))
     }
 
@@ -582,6 +586,12 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn shareable_drops_only_the_game_binding() {
+        let c = Crosshair { name: "Mine".into(), game: "cs2.exe".into(), ..Crosshair::default() };
+        assert_eq!(c.shareable(), Crosshair { game: String::new(), ..c.clone() });
     }
 
     #[test]
