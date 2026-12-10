@@ -207,6 +207,17 @@ pub fn press_fill(c: Color32) -> Color32 {
     mix(c, Color32::BLACK, 0.10)
 }
 
+/// Fill of a hand-drawn control: fades from `rest` to `hover` over ANIM_FAST while
+/// hovered (and `hoverable`), and shows `press_fill(hover)` while pressed.
+/// Returns the fill and the hover amount (0..1) for tinting the content.
+pub fn interaction_fill(ui: &Ui, resp: &Response, rest: Color32, hover: Color32, hoverable: bool) -> (Color32, f32) {
+    let t = ui.ctx().animate_bool_with_time(resp.id, hoverable && resp.hovered(), ANIM_FAST);
+    if resp.is_pointer_button_down_on() {
+        return (press_fill(hover), t);
+    }
+    (mix(rest, hover, t), t)
+}
+
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))

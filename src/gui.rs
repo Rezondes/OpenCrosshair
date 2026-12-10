@@ -172,11 +172,12 @@ impl App {
         let p = &cfg.profiles[i];
         let active = i == cfg.active;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if p.game.is_empty() { 30.0 } else { 42.0 }), Sense::click());
-        let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), theme::ANIM_FAST);
-        let mut fill = if active { theme::mix(theme::BG, theme::ACCENT, 0.16) } else { theme::mix(theme::BG, theme::RAISED, hover) };
-        if resp.is_pointer_button_down_on() {
-            fill = theme::press_fill(fill);
-        }
+        let (fill, _) = if active {
+            let tint = theme::mix(theme::BG, theme::ACCENT, 0.16);
+            theme::interaction_fill(ui, &resp, tint, tint, false)
+        } else {
+            theme::interaction_fill(ui, &resp, theme::BG, theme::RAISED, true)
+        };
         let painter = ui.painter();
         painter.rect_filled(rect, theme::R_CONTROL, fill);
         if active {
@@ -626,11 +627,7 @@ impl App {
                         ui.add(egui::Button::new(label).frame(false).min_size(vec2(0.0, 32.0)))
                     })
                     .inner;
-                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !on, theme::ANIM_FAST);
-                let mut fill = theme::mix(theme::BG, theme::RAISED, hover);
-                if resp.is_pointer_button_down_on() {
-                    fill = theme::press_fill(theme::RAISED);
-                }
+                let (fill, _) = theme::interaction_fill(ui, &resp, theme::BG, theme::RAISED, !on);
                 ui.painter().set(plate, egui::Shape::rect_filled(resp.rect, theme::R_CONTROL, fill));
                 if resp.clicked() {
                     self.tab = tab;
@@ -750,13 +747,9 @@ impl App {
 /// Title bar button: icon only, 46 x 40, hover fades to RAISED (close: DANGER_FILL).
 fn window_button(ui: &mut Ui, ic: char, close: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(46.0, TITLE_BAR_HEIGHT), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), theme::ANIM_FAST);
     let target = if close { theme::DANGER_FILL } else { theme::RAISED };
-    let mut fill = theme::mix(theme::BG, target, hover);
-    if resp.is_pointer_button_down_on() {
-        fill = theme::press_fill(target);
-    }
-    if hover > 0.0 {
+    let (fill, hover) = theme::interaction_fill(ui, &resp, theme::BG, target, true);
+    if fill != theme::BG {
         ui.painter().rect_filled(rect, 0, fill);
     }
     let fg = if close { theme::mix(theme::TEXT_MUTED, Color32::WHITE, hover) } else { theme::mix(theme::TEXT_MUTED, theme::TEXT, hover) };
