@@ -534,22 +534,35 @@ impl Config {
         base.join("OpenCrosshair").join("config.json")
     }
 
-    /// Missing or broken file gives the defaults; a broken file is kept as `.bak`.
-    /// The flag says whether a config file existed.
+    /// A missing file gives the defaults. A broken or unreadable one also does, after
+    /// a copy is kept as `.bak`. The flag says whether a config file existed.
     pub fn load() -> (Self, bool) {
-        let path = Self::path();
-        let (mut cfg, existed) = match std::fs::read(&path) {
-            Ok(bytes) => (
-                serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                    let _ = std::fs::copy(&path, path.with_extension("json.bak"));
-                    Config::default()
-                }),
-                true,
-            ),
-            Err(_) => (Config::default(), false),
+        Self::load_from(&Self::path())
+    }
+
+    fn load_from(path: &std::path::Path) -> (Self, bool) {
+        let mut cfg = match read_retrying(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                let _ = std::fs::copy(path, path.with_extension("json.bak"));
+                Config::default()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::sanitized_default(), false),
+            Err(e) => {
+                // Still unreadable: run on defaults, but try to keep a copy first,
+                // since the next autosave replaces the file.
+                eprintln!("reading config failed: {e}");
+                let _ = std::fs::copy(path, path.with_extension("json.bak"));
+                Config::default()
+            }
         };
         cfg.sanitize();
-        (cfg, existed)
+        (cfg, true)
+    }
+
+    fn sanitized_default() -> Self {
+        let mut cfg = Config::default();
+        cfg.sanitize();
+        cfg
     }
 
     /// Writes to a temp file first so a crash never leaves a half-written config.
@@ -560,6 +573,21 @@ impl Config {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(tmp, path)
+    }
+}
+
+/// Reads a file, retrying for about a second while something (a virus scanner,
+/// a sync tool) holds it open. A missing file is reported at once.
+fn read_retrying(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -620,6 +648,31 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn a_briefly_locked_config_is_read_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("och-lock-test-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"profiles":[{"name":"Mine"}]}"#).unwrap();
+        // Exclusive open, like a virus scanner holding the file for a moment.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(lock);
+        });
+        let (cfg, existed) = Config::load_from(&path);
+        release.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(existed);
+        assert_eq!(cfg.profiles[0].name, "Mine");
+    }
+
+    #[test]
+    fn a_missing_config_gives_the_defaults() {
+        let (cfg, existed) = Config::load_from(&std::env::temp_dir().join("och-does-not-exist.json"));
+        assert!(!existed);
+        assert_eq!(cfg, { let mut d = Config::default(); d.sanitize(); d });
     }
 
     #[test]

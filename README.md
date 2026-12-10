@@ -50,7 +50,7 @@ Default hotkeys:
 
 Hotkeys are read by polling, so the program in front still receives the key. They also work in the settings window, except while typing in one of its text fields. A key without modifiers fires regardless of held modifiers, so a plain zoom key works while sprinting with Shift.
 
-Config: `%APPDATA%\OpenCrosshair\config.json`. A config that cannot be read is kept as `config.json.bak` and replaced by the defaults. Autostart is the registry value `OpenCrosshair` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; every start rewrites its path, so moving the exe does not break it.
+Config: `%APPDATA%\OpenCrosshair\config.json`. A config that cannot be parsed, or stays locked by another program for more than about a second, is kept as `config.json.bak` and the app starts with the defaults. Autostart is the registry value `OpenCrosshair` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; every start rewrites its path, so moving the exe does not break it.
 
 Share codes contain the crosshair including its image, but never the game binding.
 
