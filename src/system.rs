@@ -29,6 +29,11 @@ impl Monitor {
         ((self.rect.left + self.rect.right) / 2, (self.rect.top + self.rect.bottom) / 2)
     }
 
+    /// Top-left corner on the virtual desktop.
+    pub fn position(&self) -> (i32, i32) {
+        (self.rect.left, self.rect.top)
+    }
+
     pub fn size(&self) -> (i32, i32) {
         (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top)
     }
@@ -81,6 +86,16 @@ pub fn dpi_at(at: (i32, i32)) -> u32 {
         return 96;
     }
     x
+}
+
+/// Device name of the monitor that holds most of the foreground window, if any.
+pub fn foreground_monitor() -> Option<String> {
+    unsafe {
+        let hmon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        (!hmon.is_null() && GetMonitorInfoW(hmon, &mut info as *mut _ as *mut MONITORINFO) != 0).then(|| from_wide(&info.szDevice))
+    }
 }
 
 /// File name of the program owning the foreground window, lowercase (`cs2.exe`).

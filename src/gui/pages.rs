@@ -352,13 +352,15 @@ impl App {
                 let monitors = system::monitors();
                 let in_use = system::resolve_monitor(&monitors, &cfg.monitor).map(|m| m.name.clone());
                 for (i, m) in monitors.iter().enumerate() {
-                    let (w, h) = m.size();
-                    let primary = if m.primary { t(", primary", ", Hauptmonitor") } else { "" };
                     let selected = in_use.as_deref() == Some(m.name.as_str());
-                    if ui.radio(selected, format!("{} {}: {w}x{h}{primary}", t("Monitor", "Monitor"), i + 1)).clicked() {
+                    let resp = ui.radio(selected, monitor_label(i, m));
+                    self.identify_on_hover(&resp, m, i);
+                    if resp.clicked() {
                         cfg.monitor = if m.primary { String::new() } else { m.name.clone() };
                     }
                 }
+                hint(ui, t("Point at one to see its number on it. A profile can pick its own on its card (Crosshair tab).", "Zeige auf einen, um seine Nummer darauf zu sehen. Ein Profil kann auf seiner Karte (Tab Crosshair) einen eigenen wählen."));
+                ui.checkbox(&mut cfg.follow_game_monitor, t("Follow the game's monitor while a game from a profile is in front", "Dem Monitor des Spiels folgen, solange ein Spiel aus einem Profil im Vordergrund ist"));
             });
             ui.end_row();
 
@@ -832,6 +834,23 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
             ));
         });
     });
+}
+
+/// A monitor entry: "Monitor 2: 2560x1440 at 1920, 0, primary".
+pub(super) fn monitor_label(i: usize, m: &system::Monitor) -> String {
+    let ((w, h), (x, y)) = (m.size(), m.position());
+    let primary = if m.primary { t(", primary", ", Hauptmonitor") } else { "" };
+    format!("{} {}: {w}x{h} {} {x}, {y}{primary}", t("Monitor", "Monitor"), i + 1, t("at", "bei"))
+}
+
+impl App {
+    /// While `resp` (an entry for monitor `m`, number `i + 1`) is hovered, the overlay shows
+    /// that number big on that monitor.
+    pub(super) fn identify_on_hover(&mut self, resp: &egui::Response, m: &system::Monitor, i: usize) {
+        if resp.hovered() {
+            self.identify = Some((m.name.clone(), i + 1));
+        }
+    }
 }
 
 /// What a binding does, as its row on the Hotkeys tab names it.

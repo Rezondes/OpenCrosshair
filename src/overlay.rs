@@ -191,6 +191,10 @@ pub fn run(shared: Arc<Shared>) {
     // A switch whose name is to show, painted once the monitor it goes on is known.
     let mut toast_due = false;
     let mut toast_drawn: Option<f32> = None;
+    // A big monitor number while the settings window points at that monitor, and what it shows.
+    let mut identify_win = LayeredWindow::new("OpenCrosshair identify");
+    identify_win.exclude_from_capture(true);
+    let mut identify_drawn: Option<(String, usize)> = None;
     // Sonar arcs in their own window, so the zoom lens never magnifies them; hidden from
     // capture whenever the crosshair is. The system audio is read only while it is on.
     let mut sonar_win = LayeredWindow::new("OpenCrosshair sonar");
@@ -252,6 +256,10 @@ pub fn run(shared: Arc<Shared>) {
     let mut fg_ours = false;
     let mut game_return = GameReturn::default();
     let mut in_game = false;
+    // The monitor of the bound game in front, kept while a window of ours is in front.
+    let mut game_monitor: Option<String> = None;
+    // The monitor the overlay is on (`Config::monitor_for`).
+    let mut monitor = String::new();
     let mut preview_drawn: Option<(u64, (i32, i32))> = None;
     // Lens opacity, and the lenses last on, which keep showing while they fade out.
     let mut fade = 0.0;
@@ -288,7 +296,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, lens_on, lens_preview, sonar_watch, open_settings, switched, keys_act) = {
+        let (visible, lens_on, lens_preview, sonar_watch, open_settings, switched, keys_act, identify) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -311,7 +319,8 @@ pub fn run(shared: Arc<Shared>) {
             }
             // As in hotkeys(): no key acts while one is bound or typed in the settings window.
             let keys_act = !st.binding && !(settings_focused && st.typing);
-            (st.visible, st.lens_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched, keys_act)
+            let identify = st.identify_monitor.clone().filter(|_| settings_shown);
+            (st.visible, st.lens_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched, keys_act, identify)
         };
         if let Some(text) = tip.take() {
             tray::set_tooltip(&text);
@@ -328,10 +337,8 @@ pub fn run(shared: Arc<Shared>) {
                 ctx.request_repaint();
             }
         }
-        let mut monitor_moved = false;
         let mut profile_changed = false;
         if let Some(new) = changed {
-            monitor_moved = new.monitor != cfg.monitor;
             profile_changed = new.active != cfg.active;
             cfg = new;
             may_spread = cfg.crosshair().frame_pixels() <= crate::config::MAX_FRAME_PIXELS;
@@ -350,6 +357,18 @@ pub fn run(shared: Arc<Shared>) {
             // A switch made in the settings window shows there already.
             toast_due |= switched && cfg.profile_toast && !cfg.crosshair().name.is_empty();
         }
+        if game_check {
+            if in_game {
+                game_monitor = cfg.follow_game_monitor.then(system::foreground_monitor).flatten();
+            } else if !fg_ours {
+                game_monitor = None;
+            }
+        }
+        let want = cfg.monitor_for(game_monitor.as_deref());
+        let monitor_moved = want != monitor;
+        if monitor_moved {
+            monitor = want.to_string();
+        }
         // Debounced: a slider drag saves once it settles, not on every frame.
         shared.save_pending(Duration::from_millis(500));
         if open_settings {
@@ -358,7 +377,7 @@ pub fn run(shared: Arc<Shared>) {
 
         if monitor_moved || last_housekeeping.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
             last_housekeeping = Some(Instant::now());
-            let (c, size) = system::monitor_bounds(&cfg.monitor);
+            let (c, size) = system::monitor_bounds(&monitor);
             if c != center {
                 gpu = None; // another monitor may hang on another GPU
             }
@@ -370,6 +389,7 @@ pub fn run(shared: Arc<Shared>) {
                 g.raise();
             }
             toast_win.raise();
+            identify_win.raise();
             sonar_win.raise();
             cross_win.raise();
             let now = Status { lens_gpu, mouse_hook_refused: input::mouse::refused(), sonar: listener.as_ref().and_then(Listener::problem) };
@@ -464,6 +484,19 @@ pub fn run(shared: Arc<Shared>) {
             drawn = Some((seen_rev, center));
         }
 
+        if identify != identify_drawn {
+            match &identify {
+                Some((name, n)) => {
+                    let at = system::monitor_bounds(name).0;
+                    if let Some(pm) = text.paint(&format!(" {n} "), (160 * system::dpi_at(at) / 96) as i32) {
+                        identify_win.present(&pm, at);
+                        identify_win.raise();
+                    }
+                }
+                None => identify_win.hide(),
+            }
+            identify_drawn = identify;
+        }
         // Sized for the monitor the overlay is on, now that a move has happened.
         if std::mem::take(&mut toast_due) {
             let height = (22 * system::dpi_at(center) / 96) as i32;

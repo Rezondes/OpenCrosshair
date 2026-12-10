@@ -37,7 +37,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift). The Hotkeys tab lists every global binding, grouped; each profile can also have a key of its own that switches straight to it ("Key" on its card on the Crosshair tab, not shared, checked after the global keys; with two profiles on one key the first in the list wins). One key may do several things at once, profile keys included, and such keys show in amber with a tooltip naming the other actions. Binding a key that is already used shows a note with "Keep both", "Swap" (the other action gets the previous key) and "Clear other"
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, sonar, hide from recordings, switch profile among the first 40 with "More..." after them, quit); the checks show the current state
 - Start with Windows (starts hidden in the tray)
-- Monitor choice for multi-monitor setups
+- Monitor choice for multi-monitor setups: the General page lists each monitor with its size, position and the primary one; pointing at an entry shows its number big on that monitor. A profile can pick its own monitor on its card (not shared), and "Follow the game's monitor" moves the overlay to the monitor of a game from a profile while that game is in front (it stays there while a window of OpenCrosshair is in front)
 - German and English interface, follows the Windows language by default
 - Option to hide the crosshair from recordings and screenshots (General page, also by hotkey and in the tray menu)
 - Optional update check: asks GitHub for a newer release at startup (off by default) and links the download page

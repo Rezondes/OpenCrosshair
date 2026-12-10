@@ -725,6 +725,9 @@ pub struct Crosshair {
     pub spread: Spread,
     /// This profile's own lens look; `None` uses the global one. Not shared.
     pub lenses: Option<LensLook>,
+    /// Monitor device name for this profile (`\\.\DISPLAY2`); empty = `Config::monitor`.
+    /// Not shared.
+    pub monitor: String,
     /// Drawn over everything above, first to last. Older configs and codes have none.
     pub layers: Vec<Layer>,
 }
@@ -749,6 +752,7 @@ impl Default for Crosshair {
             hide_while_aiming: false,
             spread: Spread::default(),
             lenses: None,
+            monitor: String::new(),
             layers: Vec::new(),
         }
     }
@@ -1296,6 +1300,8 @@ pub struct Config {
     pub sonar: Sonar,
     /// Monitor device name (`\\.\DISPLAY2`); empty = primary.
     pub monitor: String,
+    /// While a game bound to a profile is in front, the overlay goes to the game's monitor.
+    pub follow_game_monitor: bool,
     pub language: Language,
 }
 
@@ -1322,6 +1328,7 @@ impl Default for Config {
             after_game: None,
             sonar: Sonar::default(),
             monitor: String::new(),
+            follow_game_monitor: false,
             language: Language::System,
         }
     }
@@ -1343,6 +1350,7 @@ impl Crosshair {
         self.games.truncate(MAX_GAMES);
         self.games.iter_mut().for_each(|g| truncate_chars(g, 260));
         clamp_key(&mut self.hotkey);
+        truncate_chars(&mut self.monitor, 64);
         self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
         self.scale = clamp_to(finite_or(self.scale, 1.0), &SCALE);
@@ -1525,7 +1533,7 @@ impl Crosshair {
     /// The crosshair as it leaves this machine: the game binding and the lens look are personal.
     /// Also applied to whatever comes in.
     pub fn shareable(&self) -> Crosshair {
-        Crosshair { games: Vec::new(), skip_cycle: false, hotkey: Hotkey::default(), lenses: None, ..self.clone() }
+        Crosshair { games: Vec::new(), skip_cycle: false, hotkey: Hotkey::default(), lenses: None, monitor: String::new(), ..self.clone() }
     }
 
     pub fn to_share_code(&self) -> String {
@@ -1713,6 +1721,17 @@ impl Config {
     pub fn cycled_profile(&self, forward: bool) -> usize {
         let n = self.profiles.len();
         (1..n).map(|k| if forward { (self.active + k) % n } else { (self.active + n - k) % n }).find(|&i| !self.profiles[i].skip_cycle).unwrap_or(self.active)
+    }
+
+    /// The monitor the overlay goes on: the game's (`game`, the monitor of a bound game in
+    /// front) if it is to be followed, else the active profile's own, else the global one.
+    pub fn monitor_for<'a>(&'a self, game: Option<&'a str>) -> &'a str {
+        let own = &self.crosshair().monitor;
+        match game {
+            Some(g) if self.follow_game_monitor => g,
+            _ if !own.is_empty() => own,
+            _ => &self.monitor,
+        }
     }
 
     pub fn crosshair(&self) -> &Crosshair {
@@ -2095,6 +2114,20 @@ mod tests {
     }
 
     #[test]
+    fn the_game_monitor_wins_when_followed_then_the_profile_one_then_the_global_one() {
+        let mut cfg = Config { monitor: "G".into(), ..Config::default() };
+        assert_eq!(cfg.monitor_for(Some("Game")), "G", "not followed");
+        cfg.profiles[0].monitor = "P".into();
+        assert_eq!(cfg.monitor_for(None), "P");
+        cfg.follow_game_monitor = true;
+        assert_eq!(cfg.monitor_for(Some("Game")), "Game");
+        assert_eq!(cfg.monitor_for(None), "P", "no game in front");
+        // Configs from before have neither field.
+        let old = Config::parse(br#"{"monitor":"G","profiles":[{"name":"A"}]}"#).unwrap();
+        assert_eq!((old.monitor_for(Some("Game")), old.follow_game_monitor), ("G", false));
+    }
+
+    #[test]
     fn a_missing_config_gives_the_defaults() {
         let (cfg, existed, broken) = Config::load_from(&std::env::temp_dir().join("och-does-not-exist.json"));
         assert!(!existed && broken.is_none());
@@ -2324,8 +2357,8 @@ mod tests {
 
     #[test]
     fn shareable_drops_only_the_personal_parts() {
-        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], skip_cycle: true, hotkey: Hotkey::new(0x70), lenses: Some(LensLook::default()), ..Crosshair::default() };
-        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), skip_cycle: false, hotkey: Hotkey::default(), lenses: None, ..c.clone() });
+        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], skip_cycle: true, hotkey: Hotkey::new(0x70), lenses: Some(LensLook::default()), monitor: "\\\\.\\DISPLAY2".into(), ..Crosshair::default() };
+        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), skip_cycle: false, hotkey: Hotkey::default(), lenses: None, monitor: String::new(), ..c.clone() });
         let code = Crosshair::from_share_code(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(code, c.shareable(), "nothing personal comes in either");
     }

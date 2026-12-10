@@ -337,6 +337,26 @@ impl App {
             ui.checkbox(&mut c.hide_while_aiming, label);
             ui.end_row();
         });
+        theme::form_grid("profile_monitor").show(ui, |ui| {
+            ui.label(t("Monitor", "Monitor")).on_hover_text(t(
+                "The monitor this profile shows on. \"Following the game\" on the General tab still wins while a game is in front.",
+                "Der Monitor, auf dem dieses Profil erscheint. \"Dem Monitor des Spiels folgen\" im Tab Allgemein gewinnt trotzdem, solange ein Spiel im Vordergrund ist.",
+            ));
+            let monitors = crate::system::monitors();
+            let same = t("Same as on the General tab", "Wie im Tab Allgemein");
+            let shown = monitors.iter().position(|m| m.name == c.monitor).map_or_else(
+                || if c.monitor.is_empty() { same.to_string() } else { t("Not connected", "Nicht angeschlossen").to_string() },
+                |i| super::pages::monitor_label(i, &monitors[i]),
+            );
+            egui::ComboBox::from_id_salt("profile_monitor").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut c.monitor, String::new(), same);
+                for (i, m) in monitors.iter().enumerate() {
+                    let resp = ui.selectable_value(&mut c.monitor, m.name.clone(), super::pages::monitor_label(i, m));
+                    self.identify_on_hover(&resp, m, i);
+                }
+            });
+            ui.end_row();
+        });
         // Three columns like every key row: label, key, clear.
         egui::Grid::new("profile_key").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
             self.key_button(ui, t("Key", "Taste"), Bind::Profile(i), &mut c.hotkey);
