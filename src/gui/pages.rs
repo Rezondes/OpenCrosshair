@@ -1,6 +1,12 @@
 //! The other pages: zoom and inversion, hotkeys, share, general.
 
-use super::*;
+use super::{App, card_full, color, slider};
+use crate::config::{self, Bind, Config, Crosshair, Hotkey, KeyMode, Language, Lens};
+use crate::i18n::t;
+use crate::input::{self, Capture};
+use crate::theme::{self, icon};
+use crate::{render, system};
+use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
 
 impl App {
     fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {

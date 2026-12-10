@@ -6,13 +6,12 @@ mod chrome;
 mod crosshair;
 mod pages;
 
-use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkey, ImageLayer, KeyMode, Language, Lens, Outline};
-use crate::i18n::{self, t};
-use crate::input::{self, Capture, Captured};
+use crate::config::{Bind, Config, Crosshair};
+use crate::i18n;
+use crate::input::{Capture, Captured};
 use crate::state::Shared;
-use crate::theme::{self, icon};
-use crate::{render, system, tray};
-use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, ResizeDirection, RichText, Sense, TextureHandle, TextureOptions, Ui, ViewportCommand, vec2};
+use crate::theme;
+use eframe::egui::{self, TextureHandle, Ui, ViewportCommand};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};

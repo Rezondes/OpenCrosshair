@@ -1,6 +1,12 @@
 //! Window chrome: own title bar, resize edges, tab bar and toast.
 
-use super::*;
+use super::{App, Tab};
+use crate::config::Config;
+use crate::i18n::t;
+use crate::theme::{self, icon};
+use crate::tray;
+use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, ResizeDirection, RichText, Sense, TextureOptions, Ui, ViewportCommand, vec2};
+use std::time::Duration;
 
 const TOAST_DURATION: Duration = Duration::from_secs(4);
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.0;

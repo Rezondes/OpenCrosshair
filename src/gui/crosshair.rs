@@ -1,6 +1,11 @@
 //! Profile sidebar, crosshair editor, preview and the delete confirmation.
 
-use super::*;
+use super::{App, card_full, color, slider};
+use crate::config::{self, Config, Crosshair, DotShape, ImageLayer, Outline};
+use crate::i18n::t;
+use crate::render;
+use crate::theme::{self, icon};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, RichText, Sense, TextureOptions, Ui, vec2};
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
 const PREVIEW_ZOOM_MAX: f32 = 4.0;
