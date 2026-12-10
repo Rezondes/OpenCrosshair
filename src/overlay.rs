@@ -294,6 +294,7 @@ pub fn run(shared: Arc<Shared>) {
         let motion = (motion_on && lenses_allowed).then_some(&look.motion);
         // Not in the settings window: its sliders need the wheel.
         input::mouse::set_wheel_zoom(zoom.is_some() && cfg.zoom_wheel && !settings_focused);
+        input::mouse::set_wheel_hold(cfg.hotkeys.zoom_wheel_hold);
         let pause = cfg.motion_pause;
         input::mouse::watch_moves(motion.is_some() && pause.mouse);
         let pause_key = pause.keys.iter().any(|k| keys.is_down(k.key));

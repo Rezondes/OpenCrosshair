@@ -1024,10 +1024,12 @@ pub enum Bind {
     ZoomStep,
     /// Hides the motion lens marks while held (`MotionPause::keys`); no action of its own.
     MotionPause(u8),
+    /// Lets the wheel zoom while held (`Hotkeys::zoom_wheel_hold`); no action of its own.
+    ZoomWheelHold,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 12] = [
+    pub const ALL: [Bind; 13] = [
         Bind::ToggleCrosshair,
         Bind::NextProfile,
         Bind::PrevProfile,
@@ -1040,10 +1042,11 @@ impl Bind {
         Bind::MotionPause(0),
         Bind::MotionPause(1),
         Bind::MotionPause(2),
+        Bind::ZoomWheelHold,
     ];
 }
 
-/// Magnifications the zoom step key cycles through.
+/// Most magnifications the zoom step key goes through.
 pub const MAX_ZOOM_STEPS: usize = 6;
 
 /// The magnifications the zoom step key goes through: 1 to `MAX_ZOOM_STEPS` of them,
@@ -1132,6 +1135,9 @@ pub struct Hotkeys {
     pub prev_profile: Hotkey,
     pub open_settings: Hotkey,
     pub zoom_step: Hotkey,
+    /// While bound, the wheel zooms only while this is held; otherwise the program in
+    /// front gets the wheel. No action of its own.
+    pub zoom_wheel_hold: Hotkey,
 }
 
 impl Default for Hotkeys {
@@ -1142,6 +1148,7 @@ impl Default for Hotkeys {
             prev_profile: Hotkey::new(0x75),     // F6
             open_settings: Hotkey::new(0x78),    // F9
             zoom_step: Hotkey::default(),
+            zoom_wheel_hold: Hotkey::default(),
         }
     }
 }
@@ -1507,6 +1514,7 @@ impl Config {
             Bind::Motion => &mut self.motion.key,
             Bind::ZoomStep => &mut h.zoom_step,
             Bind::MotionPause(i) => &mut self.motion_pause.keys[i as usize],
+            Bind::ZoomWheelHold => &mut h.zoom_wheel_hold,
         }
     }
 
@@ -1514,7 +1522,7 @@ impl Config {
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
         let (h, p) = (&self.hotkeys, &self.motion_pause.keys);
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2]]
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -2008,6 +2016,7 @@ mod tests {
         assert_eq!(cfg.filter.key.key, 0x41 + 6);
         assert_eq!(cfg.motion.key.key, 0x41 + 7);
         assert_eq!(cfg.motion_pause.keys.map(|k| k.key), [0x41 + 9, 0x41 + 10, 0x41 + 11]);
+        assert_eq!(cfg.hotkeys.zoom_wheel_hold.key, 0x41 + 12);
     }
 
     #[test]

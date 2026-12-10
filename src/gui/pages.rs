@@ -104,6 +104,9 @@ impl App {
                     ui.checkbox(&mut cfg.zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
                 }
                 egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| {
+                    if bind == Bind::Zoom && cfg.zoom_wheel {
+                        self.key_button(ui, t("Wheel only while held", "Mausrad nur solange gedrückt"), Bind::ZoomWheelHold, &mut cfg.hotkeys.zoom_wheel_hold);
+                    }
                     self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key);
                     if bind == Bind::Zoom {
                         let steps: Vec<String> = lens.steps.sorted().iter().map(|v| format!("{v}x").replace('.', t(".", ","))).collect();

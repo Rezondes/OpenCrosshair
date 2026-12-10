@@ -211,10 +211,12 @@ fn keyboard_key_name(vk: u32) -> String {
 /// low-level mouse hook catches both, on a thread of its own: Windows waits for that
 /// hook on every mouse event, and the overlay loop may be busy for a few ms. It goes in
 /// on the first use and stays until the program ends.
-/// While wheel zoom is on, the wheel zooms and the program in front does not see it.
+/// While wheel zoom is on (and its hold key, if bound, is held), the wheel zooms and the
+/// program in front does not see it.
 pub mod mouse {
+    use crate::config::Hotkey;
     use std::sync::Once;
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, WH_MOUSE_LL, WM_MOUSEMOVE, WM_MOUSEWHEEL};
@@ -222,16 +224,33 @@ pub mod mouse {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     /// Raw wheel delta, 120 per notch; high-resolution wheels send less.
     static DELTA: AtomicI32 = AtomicI32::new(0);
+    /// The wheel's hold key packed by [`pack`]; 0 = none.
+    static HOLD: AtomicU32 = AtomicU32::new(0);
     static WATCH_MOVES: AtomicBool = AtomicBool::new(false);
     static MOVED: AtomicBool = AtomicBool::new(false);
     static START: Once = Once::new();
+
+    fn pack(h: Hotkey) -> u32 {
+        h.key | (h.ctrl as u32) << 8 | (h.shift as u32) << 9 | (h.alt as u32) << 10
+    }
+
+    fn unpack(v: u32) -> Hotkey {
+        Hotkey { key: v & 0xFF, ctrl: v & 1 << 8 != 0, shift: v & 1 << 9 != 0, alt: v & 1 << 10 != 0 }
+    }
+
+    /// Whether a wheel turn zooms, and so is kept from the program in front: wheel zoom is
+    /// on and its hold key, if one is bound, is held.
+    fn wheel_zooms(active: bool, hold: Hotkey, held: impl Fn(&Hotkey) -> bool) -> bool {
+        active && (hold.key == 0 || held(&hold))
+    }
 
     unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
             if code >= 0 && w == WM_MOUSEMOVE as WPARAM && WATCH_MOVES.load(Ordering::Relaxed) {
                 MOVED.store(true, Ordering::Relaxed);
             }
-            if code >= 0 && w == WM_MOUSEWHEEL as WPARAM && ACTIVE.load(Ordering::Relaxed) {
+            let held = |h: &Hotkey| super::down(h.key) && super::mods_held(h, super::Mods::now());
+            if code >= 0 && w == WM_MOUSEWHEEL as WPARAM && wheel_zooms(ACTIVE.load(Ordering::Relaxed), unpack(HOLD.load(Ordering::Relaxed)), held) {
                 let delta = ((*(l as *const MSLLHOOKSTRUCT)).mouseData >> 16) as i16;
                 DELTA.fetch_add(delta as i32, Ordering::Relaxed);
                 return 1; // swallowed: no weapon switch while zooming
@@ -261,6 +280,11 @@ pub mod mouse {
         if !ACTIVE.swap(on, Ordering::Relaxed) {
             DELTA.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// The key the wheel zooms only while held; unbound zooms always.
+    pub fn set_wheel_hold(h: Hotkey) {
+        HOLD.store(pack(h), Ordering::Relaxed);
     }
 
     /// Turns noting mouse movement (see [`moved`]) on or off.
@@ -295,6 +319,21 @@ pub mod mouse {
         std::thread::sleep(std::time::Duration::from_millis(200));
         set_wheel_zoom(false);
         assert_eq!(take_notches(), 1);
+    }
+
+    #[test]
+    fn the_wheel_zooms_only_while_its_hold_key_is_held() {
+        let none = Hotkey::default();
+        let ctrl = Hotkey::new(0xA2);
+        let alt_m4 = Hotkey { alt: true, ..Hotkey::new(0x05) };
+        let (held, free) = (|_: &Hotkey| true, |_: &Hotkey| false);
+        assert!(wheel_zooms(true, none, free), "no hold key: the wheel zooms and is swallowed");
+        assert!(!wheel_zooms(false, none, held), "lens off: the wheel passes through");
+        assert!(wheel_zooms(true, ctrl, held), "hold key held: zooms");
+        assert!(!wheel_zooms(true, ctrl, free), "hold key not held: the game gets the wheel");
+        assert!(!wheel_zooms(false, ctrl, held), "lens off: passes through even while held");
+        assert_eq!(unpack(pack(alt_m4)), alt_m4);
+        assert_eq!(unpack(pack(none)), none);
     }
 
     #[test]
