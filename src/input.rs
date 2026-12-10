@@ -219,6 +219,7 @@ pub mod mouse {
     static HOLD: AtomicU32 = AtomicU32::new(0);
     static WATCH_MOVES: AtomicBool = AtomicBool::new(false);
     static MOVED: AtomicBool = AtomicBool::new(false);
+    static REFUSED: AtomicBool = AtomicBool::new(false);
     static START: Once = Once::new();
 
     fn pack(h: Hotkey) -> u32 {
@@ -255,12 +256,19 @@ pub mod mouse {
             std::thread::spawn(|| unsafe {
                 if SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0).is_null() {
                     eprintln!("mouse hook refused; the wheel will not zoom and mouse moves go unseen");
+                    REFUSED.store(true, Ordering::Relaxed);
                     return;
                 }
                 let mut msg: MSG = std::mem::zeroed();
                 while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
             });
         });
+    }
+
+    /// Whether Windows refused the hook: the wheel does not zoom and mouse moves go unseen
+    /// until the program restarts.
+    pub fn refused() -> bool {
+        REFUSED.load(Ordering::Relaxed)
     }
 
     /// Turns wheel zooming on or off.

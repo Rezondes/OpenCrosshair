@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// A loud sound from one direction.
@@ -191,6 +191,22 @@ fn meter(peak: f32) -> f32 {
     if peak <= 0.0 { 0.0 } else { (1.0 + 20.0 * peak.log10() / 60.0).clamp(0.0, 1.0) }
 }
 
+/// Why the sonar hears nothing, for the settings window.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Problem {
+    /// No output device, or the chosen one is not there.
+    NoDevice,
+    /// The capture failed, with Windows' message.
+    Failed(String),
+}
+
+/// HRESULT_FROM_WIN32(ERROR_NOT_FOUND): what Windows answers without a default output.
+const NOT_FOUND: windows::core::HRESULT = windows::core::HRESULT(0x8007_0490_u32 as i32);
+
+fn problem_of(e: &windows::core::Error) -> Problem {
+    if e.code() == NOT_FOUND { Problem::NoDevice } else { Problem::Failed(e.message()) }
+}
+
 /// Listens to an output device on its own thread while this lives.
 pub struct Listener {
     /// As in `config::Sonar::device`; empty follows the Windows default.
@@ -201,6 +217,8 @@ pub struct Listener {
     /// to empty within a second, so a short sound stays readable.
     level: Arc<AtomicU32>,
     pub events: Receiver<Event>,
+    /// The last failure, until a capture runs again.
+    problem: Arc<Mutex<Option<Problem>>>,
 }
 
 impl Listener {
@@ -209,9 +227,15 @@ impl Listener {
         let level = Arc::new(AtomicU32::new(0));
         let (tx, events) = channel();
         let alive = Arc::downgrade(&sensitivity);
-        let (want, meter) = (device.clone(), level.clone());
-        std::thread::spawn(move || listen(alive, tx, &want, &meter));
-        Self { device, sensitivity, level, events }
+        let problem = Arc::new(Mutex::new(None));
+        let (want, meter, failed) = (device.clone(), level.clone(), problem.clone());
+        std::thread::spawn(move || listen(alive, tx, &want, &meter, &failed));
+        Self { device, sensitivity, level, events, problem }
+    }
+
+    /// Why nothing is heard now, if a capture failed and none runs since.
+    pub fn problem(&self) -> Option<Problem> {
+        self.problem.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_sensitivity(&self, percent: u32) {
@@ -225,14 +249,15 @@ impl Listener {
 }
 
 /// Runs until the `Listener` is dropped. No device, a failed capture or a lost device
-/// is logged and tried again a little later.
-fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>, want: &str, level: &AtomicU32) {
+/// is logged, noted in `problem` and tried again a little later.
+fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>, want: &str, level: &AtomicU32, problem: &Mutex<Option<Problem>>) {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     while alive.strong_count() > 0 {
-        if let Err(e) = capture(&alive, &tx, want, level) {
+        if let Err(e) = capture(&alive, &tx, want, level, problem) {
             level.store(0, Ordering::Relaxed); // nothing arrives meanwhile
             eprintln!("sonar: {e}");
+            *problem.lock().unwrap_or_else(|e| e.into_inner()) = Some(problem_of(&e));
             std::thread::sleep(Duration::from_secs(2));
         }
     }
@@ -296,14 +321,14 @@ unsafe fn open_device(devices: &windows::Win32::Media::Audio::IMMDeviceEnumerato
                 }
             }
         }
-        Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("no audio device named {want:?}")))
+        Err(windows::core::Error::new(NOT_FOUND, format!("no audio device named {want:?}")))
     }
 }
 
 /// Capture of the device `want` (see [`open_device`]; loopback for an output) into a detector,
 /// until the `Listener` is gone or, when following the default, another device becomes
 /// the default (then Ok, to reopen on that one). Keeps `level` up to date (see `Listener::level`).
-fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str, level: &AtomicU32) -> windows::core::Result<()> {
+fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str, level: &AtomicU32, problem: &Mutex<Option<Problem>>) -> windows::core::Result<()> {
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
@@ -354,6 +379,7 @@ fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str, level: &Atom
         let mut checked = Instant::now();
         let (mut shown, mut metered) = (0.0f32, Instant::now());
         client.Start()?;
+        *problem.lock().unwrap_or_else(|e| e.into_inner()) = None; // runs again
         let result = (|| -> windows::core::Result<()> {
             loop {
                 let Some(sensitivity) = alive.upgrade() else { return Ok(()) };
@@ -403,6 +429,13 @@ mod tests {
     fn tone(amp: &[f32], secs: f32) -> Vec<f32> {
         let frames = (RATE as f32 * secs) as usize;
         (0..frames).flat_map(|i| amp.iter().map(move |a| a * (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin())).collect()
+    }
+
+    #[test]
+    fn a_missing_device_reads_as_no_device_and_other_failures_keep_their_message() {
+        assert_eq!(problem_of(&windows::core::Error::new(NOT_FOUND, "gone")), Problem::NoDevice);
+        let failed = problem_of(&windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "unsupported mix format"));
+        assert!(matches!(failed, Problem::Failed(m) if !m.is_empty()));
     }
 
     /// Events from `parts` fed in order, each tagged with the part it came in.
@@ -517,7 +550,7 @@ mod tests {
         let t = std::thread::spawn(move || {
             use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
-            let r = capture(&weak, &tx, "", &AtomicU32::new(0));
+            let r = capture(&weak, &tx, "", &AtomicU32::new(0), &Mutex::new(None));
             unsafe { CoUninitialize() };
             r
         });
@@ -542,7 +575,7 @@ mod tests {
         let t = std::thread::spawn(move || {
             use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
-            let r = capture(&weak, &tx, &want, &AtomicU32::new(0));
+            let r = capture(&weak, &tx, &want, &AtomicU32::new(0), &Mutex::new(None));
             unsafe { CoUninitialize() };
             r
         });

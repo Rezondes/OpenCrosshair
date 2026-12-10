@@ -11,7 +11,7 @@ mod win;
 
 use crate::config::{self, Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
-use crate::state::{Shared, State};
+use crate::state::{Shared, State, Status};
 use crate::render::{self, Pipeline};
 use crate::sonar::{self, Arcs, Listener};
 use crate::{system, tray};
@@ -189,6 +189,9 @@ pub fn run(shared: Arc<Shared>) {
     let mut gpu: Option<GpuLens> = None;
     let mut gpu_tried: Option<Instant> = None;
     let mut gpu_cross: Option<u64> = None;
+    // What the settings window was last told (see state::Status), and the GPU part of it.
+    let mut status = Status::default();
+    let mut lens_gpu: Option<bool> = None;
     // Auto-levels black and white point, smoothed over frames so muzzle flashes do not flicker.
     let mut levels = (0.0, 1.0);
     let mut cross_excluded = None;
@@ -303,6 +306,14 @@ pub fn run(shared: Arc<Shared>) {
             toast_win.raise();
             sonar_win.raise();
             cross_win.raise();
+            let now = Status { lens_gpu, mouse_hook_refused: input::mouse::refused(), sonar: listener.as_ref().and_then(Listener::problem) };
+            if now != status {
+                status = now;
+                shared.lock().status = status.clone();
+                if let Some(ctx) = shared.egui.get() {
+                    ctx.request_repaint();
+                }
+            }
         }
 
         // The crosshair hotkey hides the sonar too, aiming does not.
@@ -476,6 +487,7 @@ pub fn run(shared: Arc<Shared>) {
         if gpu.is_none() && lens_bound && gpu_tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             gpu_tried = Some(Instant::now());
             gpu = GpuLens::new(center).inspect_err(|e| eprintln!("GPU lens unavailable, using the CPU: {e}")).ok();
+            lens_gpu = Some(gpu.is_some());
             gpu_cross = None;
         }
         if pipeline.is_empty() {
@@ -539,6 +551,7 @@ pub fn run(shared: Arc<Shared>) {
                 Err(e) => {
                     eprintln!("GPU lens failed, using the CPU: {e}");
                     gpu = None;
+                    lens_gpu = Some(false);
                 }
             }
         }

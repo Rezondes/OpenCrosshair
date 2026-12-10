@@ -7,6 +7,19 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+/// What went wrong out of sight: release builds have no console. The overlay sets it
+/// on a change only; the settings window shows it.
+#[derive(Clone, PartialEq, Default)]
+pub struct Status {
+    /// The lenses' path: `None` until first set up, then whether the GPU runs them
+    /// (otherwise the CPU fallback).
+    pub lens_gpu: Option<bool>,
+    /// Windows refused the low-level mouse hook (wheel zoom, motion pause by mouse).
+    pub mouse_hook_refused: bool,
+    /// Why the sonar hears nothing; `None` while it works or is off.
+    pub sonar: Option<crate::sonar::Problem>,
+}
+
 pub struct State {
     pub cfg: Config,
     /// Bumped on every config change so readers can skip unchanged frames.
@@ -33,6 +46,7 @@ pub struct State {
     pub sonar_level: f32,
     /// The settings window asks for a sonar direction test.
     pub sonar_test: bool,
+    pub status: Status,
 }
 
 impl State {
@@ -99,7 +113,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false, status: Status::default() };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 

@@ -5,6 +5,7 @@ use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotk
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
+use crate::sonar::Problem;
 use crate::{render, system};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, pos2, vec2};
 
@@ -47,6 +48,23 @@ impl App {
             ui.checkbox(&mut cfg.smooth_zoom, t("glide to the new magnification", "zur neuen Vergrößerung gleiten"));
             ui.end_row();
         });
+        let status = self.shared.lock().status.clone();
+        match status.lens_gpu {
+            Some(true) => hint(ui, t("Lenses run on the GPU.", "Die Lupen laufen auf der GPU.")),
+            Some(false) => {
+                ui.colored_label(theme::DANGER, t(
+                    "Lenses run on the CPU fallback: sharpness, outlines, motion marks and smoothing are off.",
+                    "Die Lupen laufen im CPU-Rückfall: Schärfe, Konturen, Bewegungsmarkierung und Glättung sind aus.",
+                ));
+            }
+            None => {}
+        }
+        if status.mouse_hook_refused {
+            ui.colored_label(theme::DANGER, t(
+                "Windows refused the mouse hook: the wheel does not zoom and the motion marks do not hide while the mouse moves.",
+                "Windows hat den Maus-Hook abgelehnt: Das Mausrad zoomt nicht und die Bewegungsmarkierung pausiert nicht, solange sich die Maus bewegt.",
+            ));
+        }
         ui.add_space(theme::SP_2);
         // Side by side when both cards get their full width, stacked otherwise.
         const LENS_CARD: f32 = 420.0;
@@ -379,6 +397,15 @@ impl App {
                     ui.end_row();
                     color(ui, t("Color", "Farbe"), &mut s.color);
                 });
+                match self.shared.lock().status.sonar.clone() {
+                    Some(Problem::NoDevice) => {
+                        ui.colored_label(theme::DANGER, t("No device: nothing to listen to. Tried again every few seconds.", "Kein Gerät: nichts zum Mithören. Wird alle paar Sekunden erneut versucht."));
+                    }
+                    Some(Problem::Failed(e)) => {
+                        ui.colored_label(theme::DANGER, format!("{} {e}", t("Capture failed, tried again every few seconds:", "Aufnahme fehlgeschlagen, wird alle paar Sekunden erneut versucht:")));
+                    }
+                    None => {}
+                }
                 ui.add_space(theme::SP_2);
                 let (arcs, level) = {
                     let st = self.shared.lock();
