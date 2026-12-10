@@ -213,16 +213,16 @@ fn hsl(hue: Option<f32>, l: f32) -> [u8; 3] {
 /// 0..=1), the tone shown being `now`: the complementary hue with the opposite lightness,
 /// so it stands out. Every choice has a margin, so a background near a boundary does not
 /// flicker and a steady one never redraws: light or dark as [`prefer_inverted`] decides
-/// for a white crosshair; a hue once the background is colorful (saturation above 0.3,
-/// gray again below 0.2), and a new hue only once it moved more than 30 degrees.
+/// for a white crosshair; a hue once the background is colorful (chroma above 0.15, gray
+/// again below 0.1), and a new hue only once it moved more than 30 degrees.
 pub fn adaptive_tone(now: Option<Tone>, bg: [f32; 3]) -> Tone {
     let [r, g, b] = bg;
     let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
     let d = hi - lo;
-    let sat = d / (1.0 - (hi + lo - 1.0).abs()).max(1e-6);
     let dark = prefer_inverted(now.is_some_and(|t| t.dark), 1.0, 0.299 * r + 0.587 * g + 0.114 * b);
     let was = now.and_then(|t| t.hue);
-    let hue = (sat > if was.is_some() { 0.2 } else { 0.3 }).then(|| {
+    // Chroma, not saturation: near black or white a faint tint would read as saturated.
+    let hue = (d > if was.is_some() { 0.1 } else { 0.15 }).then(|| {
         let h = if hi == r { (g - b) / d } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
         let opposite = (h * 60.0 + 180.0).rem_euclid(360.0);
         match was {
@@ -1038,6 +1038,8 @@ mod tests {
         let night = adaptive_tone(Some(sky), [0.1, 0.1, 0.12]);
         assert_eq!(night, Tone { dark: false, hue: None }, "dark gray: light gray, no hue");
         assert_eq!(night.fill(), [204; 3]);
+        assert_eq!(adaptive_tone(Some(night), [0.03, 0.04, 0.07]).hue, None, "a faint tint near black is gray");
+        assert_eq!(adaptive_tone(Some(night), [0.05, 0.04, 0.03]).hue, None);
         assert!(!adaptive_tone(Some(night), [0.55, 0.5, 0.5]).dark, "middle gray keeps the current choice");
         let grass = adaptive_tone(Some(night), [0.1, 0.5, 0.1]);
         assert!(grass.hue.is_some_and(|h| (h - 300.0).abs() < 1.0), "green grass: magenta");

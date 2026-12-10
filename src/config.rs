@@ -1378,10 +1378,12 @@ impl Crosshair {
         }
     }
 
-    /// Whether any color follows the background, so the overlay has to measure it.
+    /// Whether any drawn color follows the background, so the overlay has to measure it.
+    /// A part turned off, an outline turned off or a pixel art layer does not count.
     pub fn adaptive(&self) -> bool {
-        let parts = [(self.lines.adaptive, self.lines.outline), (self.dot.adaptive, self.dot.outline), (self.ring.adaptive, self.ring.outline)];
-        parts.into_iter().chain(self.layers.iter().map(|l| (l.adaptive, l.outline))).any(|(a, o)| a || o.adaptive)
+        let parts = [(self.lines.visible(), self.lines.adaptive, self.lines.outline), (self.dot.enabled, self.dot.adaptive, self.dot.outline), (self.ring.enabled, self.ring.adaptive, self.ring.outline)];
+        let layers = self.layers.iter().filter(|l| l.visible && !matches!(l.shape, Shape::Pixels(_))).map(|l| (true, l.adaptive, l.outline));
+        parts.into_iter().chain(layers).any(|(on, a, o)| on && (a || (o.enabled && o.adaptive)))
     }
 
     /// The crosshair as shown over the background: every adaptive fill color takes `fill`,
@@ -1829,8 +1831,12 @@ mod tests {
         assert!(!Crosshair::from_share_code(&plain).unwrap().adaptive(), "an old code without it has none");
         let mut c = Crosshair::default();
         c.dot.outline.adaptive = true;
+        assert!(!c.adaptive(), "the dot is off, so nothing to measure");
+        c.dot.enabled = true;
         let back = Crosshair::from_share_code(&c.to_share_code()).unwrap();
         assert!(back.dot.outline.adaptive && !back.dot.adaptive && back.adaptive());
+        c.dot.outline.enabled = false;
+        assert!(!c.adaptive(), "nor with its outline off");
     }
 
     #[test]
