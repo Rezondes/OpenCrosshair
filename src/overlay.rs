@@ -241,8 +241,8 @@ pub fn run(shared: Arc<Shared>) {
         render::crosshair_at(&c, if cfg.crosshair().animated() { t_ms } else { 0 })
     };
     let mut cfg = Config::default();
-    // A crosshair too big to redraw quickly does not spread either (see MAX_FRAME_PIXELS).
-    let mut may_spread = true;
+    // A crosshair too big to redraw quickly does not spread or follow the background either (see MAX_FRAME_PIXELS).
+    let mut quick_to_redraw = true;
     let mut drawn: Option<(u64, (i32, i32))> = None;
     let mut center = (0, 0);
     let mut max_half = (0, 0);
@@ -349,8 +349,8 @@ pub fn run(shared: Arc<Shared>) {
         if let Some(new) = changed {
             profile_changed = new.active != cfg.active;
             cfg = new;
-            may_spread = cfg.crosshair().frame_pixels() <= crate::config::MAX_FRAME_PIXELS;
-            if !cfg.crosshair().adaptive() {
+            quick_to_redraw = cfg.crosshair().frame_pixels() <= crate::config::MAX_FRAME_PIXELS;
+            if !cfg.crosshair().adaptive() || !quick_to_redraw {
                 tone = None;
             }
             cross = render_cross(&cfg, tone, spread_drawn, anim_ms());
@@ -458,7 +458,7 @@ pub fn run(shared: Arc<Shared>) {
         last_tick = Instant::now();
         // The lines spread while moving or firing; redrawn only when a whole pixel changes,
         // the zoom lens texture with it.
-        let target = if may_spread { cfg.crosshair().spread.target(moving, firing) } else { 0.0 };
+        let target = if quick_to_redraw { cfg.crosshair().spread.target(moving, firing) } else { 0.0 };
         spread = glide_toward(spread, target, dt, SPREAD_EASE_MS);
         if spread.round() as u32 != spread_drawn {
             spread_drawn = spread.round() as u32;
@@ -593,7 +593,7 @@ pub fn run(shared: Arc<Shared>) {
             cross_win.exclude_from_capture(exclude);
             sonar_win.exclude_from_capture(exclude);
             cross_excluded = Some(exclude);
-        } else if c.adaptive() && visible && allowed && last_adapt.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
+        } else if c.adaptive() && quick_to_redraw && visible && allowed && last_adapt.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
             last_adapt = Some(Instant::now());
             let side = (2 * c.extent() + 1).clamp(9, 201);
             if let Some(px) = adapt_capture.grab((center.0 + c.offset_x, center.1 + c.offset_y), (side, side)) {
