@@ -1032,10 +1032,14 @@ pub enum Bind {
     Move(u8),
     /// Firing (`Hotkeys::fire`); no action of its own.
     Fire,
+    /// Switches `Sonar::enabled`, saved like a click in the settings window.
+    ToggleSonar,
+    /// Switches `Config::hide_from_capture`, saved like a click in the settings window.
+    ToggleHideFromCapture,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 19] = [
+    pub const ALL: [Bind; 21] = [
         Bind::ToggleCrosshair,
         Bind::NextProfile,
         Bind::PrevProfile,
@@ -1055,6 +1059,8 @@ impl Bind {
         Bind::Move(2),
         Bind::Move(3),
         Bind::Fire,
+        Bind::ToggleSonar,
+        Bind::ToggleHideFromCapture,
     ];
 
     /// Held keys read without modifiers (movement, fire): Shift+W still moves.
@@ -1182,6 +1188,8 @@ pub struct Hotkeys {
     pub movement: [Hotkey; 4],
     /// Firing, for the movement spread.
     pub fire: Hotkey,
+    pub toggle_sonar: Hotkey,
+    pub toggle_hide_from_capture: Hotkey,
 }
 
 /// W, A, S, D.
@@ -1202,6 +1210,8 @@ impl Default for Hotkeys {
             aim_mode: KeyMode::Hold,
             movement: DEFAULT_MOVEMENT,
             fire: DEFAULT_FIRE,
+            toggle_sonar: Hotkey::default(),
+            toggle_hide_from_capture: Hotkey::default(),
         }
     }
 }
@@ -1573,6 +1583,8 @@ impl Config {
             Bind::Aim => &mut h.aim,
             Bind::Move(i) => &mut h.movement[i as usize],
             Bind::Fire => &mut h.fire,
+            Bind::ToggleSonar => &mut h.toggle_sonar,
+            Bind::ToggleHideFromCapture => &mut h.toggle_hide_from_capture,
         }
     }
 
@@ -1580,7 +1592,7 @@ impl Config {
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
         let (h, p) = (&self.hotkeys, &self.motion_pause.keys);
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold, h.aim, h.movement[0], h.movement[1], h.movement[2], h.movement[3], h.fire]
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key, self.motion.key, h.zoom_step, p[0], p[1], p[2], h.zoom_wheel_hold, h.aim, h.movement[0], h.movement[1], h.movement[2], h.movement[3], h.fire, h.toggle_sonar, h.toggle_hide_from_capture]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -2170,6 +2182,7 @@ mod tests {
         assert_eq!(cfg.zoom.key, Hotkey { key: 6, shift: true, ..Hotkey::default() });
         assert_eq!((cfg.hotkeys.aim, cfg.hotkeys.aim_mode), (Hotkey::new(0x02), KeyMode::Hold), "aim key from before it was bindable");
         assert_eq!((cfg.hotkeys.movement, cfg.hotkeys.fire), (DEFAULT_MOVEMENT, DEFAULT_FIRE), "W A S D and left mouse from before they were bindable");
+        assert_eq!((cfg.hotkeys.toggle_sonar.key, cfg.hotkeys.toggle_hide_from_capture.key), (0, 0), "unbound from before they existed");
     }
 
     #[test]

@@ -93,6 +93,12 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     if fired(&h.toggle_crosshair) {
         st.visible = !st.visible;
     }
+    if fired(&h.toggle_sonar) {
+        st.flip_sonar();
+    }
+    if fired(&h.toggle_hide_from_capture) {
+        st.flip_hide_from_capture();
+    }
     let n = st.cfg.profiles.len();
     if fired(&h.next_profile) {
         st.switch_profile((st.cfg.active + 1) % n);

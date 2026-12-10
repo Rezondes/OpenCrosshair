@@ -189,9 +189,9 @@ impl App {
         ));
         ui.add_space(theme::SP_2);
         card_full(ui, |ui| {
-            ui.label(theme::section_title(t("Crosshair and profiles", "Crosshair und Profile")));
+            ui.label(theme::section_title(t("Overlay", "Overlay")));
             egui::Grid::new("hotkeys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for b in [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings] {
+                for b in [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::ToggleSonar, Bind::ToggleHideFromCapture] {
                     self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
             });
@@ -735,6 +735,8 @@ pub(super) fn bind_name(b: Bind) -> String {
         Bind::Aim => t("Aim", "Zielen").into(),
         Bind::Move(i) => [t("Forward", "Vorwärts"), t("Left", "Links"), t("Back", "Rückwärts"), t("Right", "Rechts")][i as usize & 3].into(),
         Bind::Fire => t("Fire", "Schießen").into(),
+        Bind::ToggleSonar => t("Sonar on / off", "Sonar ein / aus").into(),
+        Bind::ToggleHideFromCapture => t("Hide from recordings on / off", "In Aufnahmen ausblenden ein / aus").into(),
     }
 }
 

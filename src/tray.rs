@@ -21,6 +21,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const ID_OPEN: usize = 1;
 const ID_TOGGLE: usize = 2;
 const ID_QUIT: usize = 3;
+const ID_SONAR: usize = 4;
+const ID_HIDE_FROM_CAPTURE: usize = 5;
 const ID_PROFILE: usize = 100;
 const MAX_MENU_PROFILES: usize = 40;
 
@@ -89,23 +91,25 @@ pub fn quit(shared: &Shared) -> ! {
 }
 
 fn show_menu(hwnd: HWND, shared: &Shared) {
-    let (visible, names, active) = {
+    let (visible, names, active, sonar, hidden_from_capture) = {
         let st = shared.lock();
         let names: Vec<String> = st.cfg.profiles.iter().take(MAX_MENU_PROFILES).map(|p| p.name.clone()).collect();
-        (st.visible, names, st.cfg.active)
+        (st.visible, names, st.cfg.active, st.cfg.sonar.enabled, st.cfg.hide_from_capture)
     };
+    let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
     unsafe {
         let menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, ID_OPEN, wide(t("Open settings", "Einstellungen öffnen")).as_ptr());
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        let checked = if visible { MF_CHECKED } else { MF_UNCHECKED };
-        AppendMenuW(menu, MF_STRING | checked, ID_TOGGLE, wide(t("Show crosshair", "Crosshair anzeigen")).as_ptr());
+        AppendMenuW(menu, MF_STRING | check(visible), ID_TOGGLE, wide(t("Show crosshair", "Crosshair anzeigen")).as_ptr());
+        AppendMenuW(menu, MF_STRING | check(sonar), ID_SONAR, wide(t("Sonar", "Sonar")).as_ptr());
+        // The setting, not whether the crosshair is hidden now: lenses and adaptive colors hide it anyway.
+        AppendMenuW(menu, MF_STRING | check(hidden_from_capture), ID_HIDE_FROM_CAPTURE, wide(t("Hide from recordings", "In Aufnahmen ausblenden")).as_ptr());
         let profiles = CreatePopupMenu();
         for (i, name) in names.iter().enumerate() {
-            let flag = if i == active { MF_CHECKED } else { MF_UNCHECKED };
             // A single & would underline the next letter.
-            AppendMenuW(profiles, MF_STRING | flag, ID_PROFILE + i, wide(&name.replace('&', "&&")).as_ptr());
+            AppendMenuW(profiles, MF_STRING | check(i == active), ID_PROFILE + i, wide(&name.replace('&', "&&")).as_ptr());
         }
         AppendMenuW(menu, MF_POPUP, profiles as usize, wide(t("Profile", "Profil")).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -123,6 +127,9 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
             ID_OPEN => shared.show_settings(),
             ID_TOGGLE => shared.lock().visible = !visible,
             ID_QUIT => quit(shared),
+            // Flipped live, not from the menu's snapshot: a hotkey may have changed it meanwhile.
+            ID_SONAR => shared.lock().flip_sonar(),
+            ID_HIDE_FROM_CAPTURE => shared.lock().flip_hide_from_capture(),
             c if c >= ID_PROFILE => {
                 // Checked against the live list: the menu's snapshot may be stale.
                 let mut st = shared.lock();

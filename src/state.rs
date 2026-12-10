@@ -61,6 +61,19 @@ impl State {
         self.lens_latched[i] = !self.lens_on[i];
     }
 
+    /// Switches the sonar from outside the settings window (hotkey, tray); saved and shown
+    /// there like its own edit.
+    pub fn flip_sonar(&mut self) {
+        self.cfg.sonar.enabled = !self.cfg.sonar.enabled;
+        self.mark_changed();
+    }
+
+    /// Switches hiding from recordings from outside the settings window (hotkey, tray).
+    pub fn flip_hide_from_capture(&mut self) {
+        self.cfg.hide_from_capture = !self.cfg.hide_from_capture;
+        self.mark_changed();
+    }
+
     /// Makes profile `i` active from outside the settings window (hotkey, tray, game).
     pub fn switch_profile(&mut self, i: usize) {
         self.cfg.active = i;
