@@ -8,7 +8,7 @@
 use crate::config::{Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
 use crate::system::wide;
-use crate::{i18n, render, system, tray};
+use crate::{render, system, tray};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -383,7 +383,6 @@ pub fn run(shared: Arc<Shared>) {
             monitor_moved = new.monitor != cfg.monitor;
             cfg = new;
             cross = render::crosshair(cfg.crosshair());
-            i18n::set(cfg.language);
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
         }
         if let Some(cfg) = to_save

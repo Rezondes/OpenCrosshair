@@ -125,7 +125,6 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// The whole egui style from the tokens.
 pub fn apply(ctx: &egui::Context) {
-    ctx.set_visuals(visuals());
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Small, FontId::new(SIZE_SMALL, FontFamily::Proportional)),
