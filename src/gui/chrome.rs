@@ -1,7 +1,9 @@
 //! Window chrome: own title bar, resize edges, tab bar and toast.
 
-use super::{App, Tab};
+use super::pages::bind_names;
+use super::{App, Tab, set_key};
 use crate::config::Config;
+use crate::input;
 use crate::i18n::t;
 use crate::theme::{self, icon};
 use crate::tray;
@@ -9,6 +11,8 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, ResizeDirection,
 use std::time::Duration;
 
 const TOAST_DURATION: Duration = Duration::from_secs(4);
+/// Unanswered this long, the clash notice keeps both, its default, and goes.
+const CLASH_DURATION: Duration = Duration::from_secs(12);
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.0;
 const RESIZE_EDGE: f32 = 5.0;
 const LOGO_SIZE: f32 = 20.0;
@@ -171,6 +175,52 @@ impl App {
                 });
             });
         ctx.request_repaint();
+    }
+
+    /// Right after binding a key another action uses too: a note where the toast shows,
+    /// with "Keep both" (the default, as if never answered), "Swap" (the others get this
+    /// action's previous key) and "Clear other". Goes once the key is no longer shared, or
+    /// unanswered after CLASH_DURATION.
+    pub(super) fn clash_notice(&mut self, ctx: &egui::Context, cfg: &mut Config) {
+        let Some((bind, previous, raised)) = self.clash else { return };
+        let others = bind.sharing(&cfg.hotkeys());
+        if others.is_empty() || self.binding.is_some() || raised.elapsed() >= CLASH_DURATION {
+            self.clash = None;
+            return;
+        }
+        let key = input::hotkey_name(cfg.hotkey_mut(bind));
+        let (mut keep, mut swap, mut clear) = (false, false, false);
+        egui::Area::new(Id::unique("clash_area")).anchor(Align2::RIGHT_BOTTOM, vec2(-theme::SP_4, -theme::SP_4)).show(ctx, |ui| {
+            egui::Frame::new().fill(theme::RAISED).corner_radius(theme::R_CARD).shadow(theme::SHADOW_POPUP).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_max_width(420.0);
+                ui.horizontal(|ui| {
+                    ui.label(theme::icon_text(icon::KEYBOARD, 15.0).color(theme::WARNING));
+                    ui.label(format!("{key} {} {}.", t("also does:", "macht auch:"), bind_names(&others)));
+                });
+                ui.add_space(theme::SP_1);
+                ui.horizontal(|ui| {
+                    keep = theme::primary_button(ui, icon::CHECK, t("Keep both", "Beide behalten")).clicked();
+                    let to = input::hotkey_name(&previous);
+                    // With no previous key a swap would only clear the others.
+                    swap = ui.add_enabled_ui(previous.key != 0, |ui| theme::icon_button(ui, icon::REDO, t("Swap", "Tauschen")))
+                        .inner
+                        .on_hover_text(format!("{} {to}", t("The others get the previous key:", "Die anderen bekommen die vorige Taste:")))
+                        .clicked();
+                    clear = theme::icon_button(ui, icon::DELETE, t("Clear other", "Andere entfernen")).clicked();
+                });
+            });
+        });
+        for b in others {
+            if swap {
+                set_key(cfg, b, previous);
+            } else if clear {
+                set_key(cfg, b, Default::default());
+            }
+        }
+        if keep || swap || clear {
+            self.clash = None;
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 }
 

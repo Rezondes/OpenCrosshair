@@ -1008,8 +1008,8 @@ impl Default for LensLook {
 
 /// Everything a key can be bound to. A new binding needs: a variant in `ALL`, its slot
 /// in `Config::hotkey_mut` and `Config::hotkeys`, its action in `overlay::hotkeys`,
-/// and a row in the hotkeys page (or a lens card). Key capture and the specificity
-/// rule for shared keys (`input::matches`) then cover it.
+/// a name in `gui::pages::bind_name` and a row on the Hotkeys tab. Key capture, the
+/// specificity rule for shared keys (`input::matches`) and `Bind::sharing` then cover it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bind {
     ToggleCrosshair,
@@ -1060,6 +1060,23 @@ impl Bind {
     /// Held keys read without modifiers (movement, fire): Shift+W still moves.
     pub fn ignores_modifiers(self) -> bool {
         matches!(self, Bind::Move(_) | Bind::Fire)
+    }
+
+    /// The other bindings one press of `self`'s key in `keys` (in `ALL` order, as
+    /// `Config::hotkeys` gives them) also acts on: the same combo, or the same key at all
+    /// when either side reads the key without modifiers. Allowed, only pointed out.
+    /// Unbound keys share nothing; F8 and Ctrl+F8 do not share (see `input::matches`).
+    pub fn sharing(self, keys: &[Hotkey]) -> Vec<Bind> {
+        // The motion pause keys are read held, whatever the modifiers (overlay::run).
+        let loose = |b: Bind| b.ignores_modifiers() || matches!(b, Bind::MotionPause(_));
+        let Some(i) = Bind::ALL.iter().position(|&b| b == self) else { return vec![] };
+        let k = keys[i];
+        Bind::ALL
+            .into_iter()
+            .zip(keys)
+            .filter(|&(b, o)| b != self && k.key != 0 && o.key == k.key && (*o == k || loose(b) || loose(self)))
+            .map(|(b, _)| b)
+            .collect()
     }
 }
 
@@ -2046,6 +2063,25 @@ mod tests {
         cfg.active = 0;
         assert_eq!(cfg.lenses().zoom.factor, Config::default().zoom.factor, "other profile: global look");
         assert_eq!(cfg.lenses().zoom.key, Hotkey::new(0x41), "same key everywhere");
+    }
+
+    #[test]
+    fn bindings_sharing_a_press_are_found() {
+        let mut cfg = Config::default();
+        let ctrl = |k| Hotkey { ctrl: true, ..Hotkey::new(k) };
+        cfg.filter.key = cfg.zoom.key; // Mouse 5 twice
+        cfg.hotkeys.zoom_step = ctrl(0x77); // Ctrl+F8 next to the plain F8 toggle
+        cfg.hotkeys.aim = ctrl(0x57); // Ctrl+W, while W moves whatever the modifiers
+        cfg.motion_pause.keys[0] = Hotkey::new(0x41); // A, also a movement key
+        let keys = cfg.hotkeys();
+        assert_eq!(Bind::Zoom.sharing(&keys), vec![Bind::Filter]);
+        assert_eq!(Bind::Filter.sharing(&keys), vec![Bind::Zoom]);
+        assert!(Bind::ToggleCrosshair.sharing(&keys).is_empty(), "F8 and Ctrl+F8 fire apart");
+        assert_eq!(Bind::Aim.sharing(&keys), vec![Bind::Move(0)], "W moves while Ctrl+W aims");
+        assert_eq!(Bind::Move(0).sharing(&keys), vec![Bind::Aim]);
+        assert_eq!(Bind::Move(1).sharing(&keys), vec![Bind::MotionPause(0)]);
+        assert!(Bind::Invert.sharing(&keys).is_empty(), "unbound shares nothing");
+        assert!(Bind::Motion.sharing(&keys).is_empty(), "two unbound keys are no pair");
     }
 
     #[test]

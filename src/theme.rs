@@ -17,6 +17,8 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8B, 0x95, 0xA1);
 pub const ACCENT: Color32 = Color32::from_rgb(0x4B, 0xE3, 0x8A);
 pub const ACCENT_FG: Color32 = Color32::from_rgb(0x06, 0x14, 0x0C);
 pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x82);
+/// A key several actions share: allowed, only pointed out.
+pub const WARNING: Color32 = Color32::from_rgb(0xF2, 0xB8, 0x4B);
 pub const DANGER_FILL: Color32 = Color32::from_rgb(0xC4, 0x31, 0x3B);
 pub const SUCCESS_TINT: Color32 = Color32::from_rgb(0x1C, 0x32, 0x2B);
 pub const DANGER_TINT: Color32 = Color32::from_rgb(0x30, 0x21, 0x25);

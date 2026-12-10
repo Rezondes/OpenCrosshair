@@ -44,6 +44,10 @@ pub struct App {
     logo: Option<(u32, TextureHandle)>,
     center_guides: bool,
     binding: Option<(Bind, Capture)>,
+    /// Every key as this frame started, in `Bind::ALL` order, to mark shared ones.
+    bound: [Hotkey; Bind::ALL.len()],
+    /// A key just bound that another action uses too, the key it had before, and when.
+    clash: Option<(Bind, Hotkey, Instant)>,
     /// Profile the delete confirmation is open for. Fixed when it opens, so a
     /// profile switch (F6/F7, tray) meanwhile cannot change what gets deleted.
     confirm_delete: Option<usize>,
@@ -88,6 +92,8 @@ impl App {
             logo: None,
             center_guides: true,
             binding: None,
+            bound: cfg.hotkeys(),
+            clash: None,
             confirm_delete: None,
             autostart: None,
             layer: 0,
@@ -149,6 +155,7 @@ impl App {
 
     fn close_to_tray(&mut self) {
         self.binding = None;
+        self.clash = None;
         self.shared.save_pending(Duration::ZERO);
         self.hide_window();
     }
@@ -170,9 +177,16 @@ impl App {
             Captured::Done(k) => k,
         };
         self.binding = None;
-        *cfg.hotkey_mut(target) = if target.ignores_modifiers() { Hotkey::new(key.key) } else { key };
+        let previous = *cfg.hotkey_mut(target);
+        set_key(cfg, target, key);
+        self.clash = (!target.sharing(&cfg.hotkeys()).is_empty()).then_some((target, previous, Instant::now()));
     }
 
+}
+
+/// Binds `key` to `b`, without modifiers where `b` reads none.
+fn set_key(cfg: &mut Config, b: Bind, key: Hotkey) {
+    *cfg.hotkey_mut(b) = if b.ignores_modifiers() { Hotkey::new(key.key) } else { key };
 }
 
 fn color(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
@@ -223,6 +237,7 @@ impl eframe::App for App {
         }
         let mut cfg = before.clone();
         self.poll_binding(&mut cfg, ctx.input(|i| i.viewport().focused.unwrap_or(true)));
+        self.bound = cfg.hotkeys();
         // A focused text field keeps Ctrl+Z for its own text undo; a key being bound takes any
         // combo; the delete confirmation must keep the profile it was opened for.
         if !ctx.text_edit_focused() && self.binding.is_none() && self.confirm_delete.is_none() {
@@ -271,7 +286,12 @@ impl eframe::App for App {
                 }
             });
         self.delete_modal(&ctx, &mut cfg);
-        self.toast(&ctx);
+        // The clash notice takes the toast's place until answered.
+        if self.clash.is_some() {
+            self.clash_notice(&ctx, &mut cfg);
+        } else {
+            self.toast(&ctx);
+        }
 
         let mut st = self.shared.lock();
         st.binding = self.binding.is_some();

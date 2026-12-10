@@ -14,8 +14,13 @@ impl App {
         ui.label(label);
         let listening = self.binding.as_ref().is_some_and(|(b, _)| *b == target);
         let text = if listening { t("Press keys... (Esc or click cancels)", "Tasten drücken... (Esc oder Klick bricht ab)").to_string() } else { input::hotkey_name(key) };
-        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), RichText::new(text));
-        if ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0))).clicked() {
+        // Several actions on one press stay allowed; the key shows in the warning color.
+        let others = if listening { vec![] } else { target.sharing(&self.bound) };
+        let text = if others.is_empty() { RichText::new(text) } else { RichText::new(text).color(theme::WARNING) };
+        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), text);
+        let resp = ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0)));
+        let resp = if others.is_empty() { resp } else { resp.on_hover_text(format!("{} {}", t("Also:", "Auch:"), bind_names(&others))) };
+        if resp.clicked() {
             self.binding = Some((target, Capture::new()));
         }
         if ui.add_enabled_ui(key.key != 0, |ui| theme::icon_only_button(ui, icon::DELETE, t("Clear", "Entfernen"))).inner.clicked() {
@@ -179,21 +184,31 @@ impl App {
 
     pub(super) fn hotkeys_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         hint(ui, t(
-            "Hotkeys work everywhere, in games and in this window, and are passed on to the program in front. Combos with Ctrl, Shift and Alt are possible. They pause while you type in a text field here.",
-            "Hotkeys wirken überall, in Spielen und in diesem Fenster, und kommen beim Programm im Vordergrund trotzdem an. Kombinationen mit Strg, Shift und Alt sind möglich. Während du hier in ein Textfeld tippst, sind sie aus.",
+            "Hotkeys work everywhere, in games and in this window, and are passed on to the program in front. Combos with Ctrl, Shift and Alt are possible. They pause while you type in a text field here. One key may do several things at once; such keys show in amber, their tooltip names the others.",
+            "Hotkeys wirken überall, in Spielen und in diesem Fenster, und kommen beim Programm im Vordergrund trotzdem an. Kombinationen mit Strg, Shift und Alt sind möglich. Während du hier in ein Textfeld tippst, sind sie aus. Eine Taste darf mehreres zugleich tun; solche Tasten sind bernsteinfarben, ihr Tooltip nennt die anderen.",
         ));
         ui.add_space(theme::SP_2);
         card_full(ui, |ui| {
+            ui.label(theme::section_title(t("Crosshair and profiles", "Crosshair und Profile")));
             egui::Grid::new("hotkeys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for (b, label) in [
-                    (Bind::ToggleCrosshair, t("Show / hide crosshair", "Crosshair ein / aus")),
-                    (Bind::NextProfile, t("Next profile", "Nächstes Profil")),
-                    (Bind::PrevProfile, t("Previous profile", "Vorheriges Profil")),
-                    (Bind::OpenSettings, t("Open this window", "Dieses Fenster öffnen")),
-                ] {
-                    self.key_button(ui, label, b, cfg.hotkey_mut(b));
+                for b in [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings] {
+                    self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
-                self.key_button(ui, t("Aim", "Zielen"), Bind::Aim, &mut cfg.hotkeys.aim);
+            });
+        });
+        card_full(ui, |ui| {
+            ui.label(theme::section_title(t("Lenses", "Lupen")));
+            hint(ui, t("Also on the lens cards, where each lens's key mode is set.", "Auch auf den Lupenkarten, wo der Tastenmodus jeder Lupe steht."));
+            egui::Grid::new("lens_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+                for b in [Bind::Zoom, Bind::Invert, Bind::Filter, Bind::Motion, Bind::ZoomStep, Bind::ZoomWheelHold] {
+                    self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
+                }
+            });
+        });
+        card_full(ui, |ui| {
+            ui.label(theme::section_title(t("Aim", "Zielen")));
+            egui::Grid::new("aim_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+                self.key_button(ui, &bind_name(Bind::Aim), Bind::Aim, &mut cfg.hotkeys.aim);
                 ui.label(t("Aim key mode", "Zielen-Modus"));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut cfg.hotkeys.aim_mode, KeyMode::Hold, t("Hold", "Halten"));
@@ -222,10 +237,21 @@ impl App {
                 "Die Spreizung (Tab Crosshair, Linien) und die Pause der Bewegungslupe lesen diese, z. B. Pfeiltasten oder Z Q S D. Gehaltene Modifikatoren spielen keine Rolle.",
             ));
             egui::Grid::new("movement_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for (i, label) in [t("Forward", "Vorwärts"), t("Left", "Links"), t("Back", "Rückwärts"), t("Right", "Rechts")].into_iter().enumerate() {
-                    self.key_button(ui, label, Bind::Move(i as u8), &mut cfg.hotkeys.movement[i]);
+                for b in [Bind::Move(0), Bind::Move(1), Bind::Move(2), Bind::Move(3), Bind::Fire] {
+                    self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
-                self.key_button(ui, t("Fire", "Schießen"), Bind::Fire, &mut cfg.hotkeys.fire);
+            });
+        });
+        card_full(ui, |ui| {
+            ui.label(theme::section_title(t("Motion lens pause", "Pause der Bewegungslupe")));
+            hint(ui, t(
+                "The motion marks hide while one of these is held, whatever the modifiers. More reasons to hide them are on the motion lens card.",
+                "Die Bewegungsmarkierung pausiert, solange eine davon gedrückt ist, egal welche Modifikatoren. Weitere Gründe stehen auf der Karte der Bewegungslupe.",
+            ));
+            egui::Grid::new("pause_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
+                for b in [Bind::MotionPause(0), Bind::MotionPause(1), Bind::MotionPause(2)] {
+                    self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
+                }
             });
         });
     }
@@ -690,6 +716,30 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
             ));
         });
     });
+}
+
+/// What a binding does, as its row on the Hotkeys tab names it.
+pub(super) fn bind_name(b: Bind) -> String {
+    match b {
+        Bind::ToggleCrosshair => t("Show / hide crosshair", "Crosshair ein / aus").into(),
+        Bind::NextProfile => t("Next profile", "Nächstes Profil").into(),
+        Bind::PrevProfile => t("Previous profile", "Vorheriges Profil").into(),
+        Bind::OpenSettings => t("Open this window", "Dieses Fenster öffnen").into(),
+        Bind::Zoom => t("Zoom", "Zoom").into(),
+        Bind::Invert => t("Color inversion", "Farbinvertierung").into(),
+        Bind::Filter => t("Visibility filter", "Sichtfilter").into(),
+        Bind::Motion => t("Motion", "Bewegung").into(),
+        Bind::ZoomStep => t("Zoom steps", "Zoomstufen").into(),
+        Bind::ZoomWheelHold => t("Wheel zooms only while held", "Mausrad zoomt nur solange gedrückt").into(),
+        Bind::MotionPause(i) => format!("{} {}", t("Pause while held", "Pause solange gedrückt"), i + 1),
+        Bind::Aim => t("Aim", "Zielen").into(),
+        Bind::Move(i) => [t("Forward", "Vorwärts"), t("Left", "Links"), t("Back", "Rückwärts"), t("Right", "Rechts")][i as usize & 3].into(),
+        Bind::Fire => t("Fire", "Schießen").into(),
+    }
+}
+
+pub(super) fn bind_names(binds: &[Bind]) -> String {
+    binds.iter().map(|&b| bind_name(b)).collect::<Vec<_>>().join(", ")
 }
 
 fn hint(ui: &mut Ui, text: &str) {
