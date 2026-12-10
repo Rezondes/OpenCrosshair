@@ -1,7 +1,7 @@
 //! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general.
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensShape};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensShape};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -29,6 +29,16 @@ impl App {
             "Alle Lupen sitzen in der Bildschirmmitte. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann gezoomt, der Zoom vergrößert also die beiden anderen mit.",
         ));
         ui.add_space(theme::SP_2);
+        let mut own = cfg.crosshair().lenses.is_some();
+        let label = format!("{} {}", t("Own lenses for the profile", "Eigene Lupen für das Profil"), cfg.crosshair().name);
+        if ui.checkbox(&mut own, label).on_hover_text(t(
+            "This profile keeps its own lens shapes, sizes, magnification and filter look. Keys stay the same for all profiles.",
+            "Dieses Profil behält eigene Lupenformen, Größen, Vergrößerung und Filter-Look. Die Tasten bleiben für alle Profile gleich.",
+        )).changed() {
+            let look = cfg.lenses();
+            let active = cfg.active;
+            cfg.profiles[active].lenses = own.then_some(look);
+        }
         theme::form_grid("fade").show(ui, |ui| {
             ui.label(t("Fade in and out", "Ein- und Ausblenden"));
             ui.add(egui::Slider::new(&mut cfg.lens_fade_ms, config::LENS_FADE_MS).suffix(" ms"));
@@ -39,38 +49,42 @@ impl App {
         const LENS_CARD: f32 = 420.0;
         let side_by_side = ui.available_width() >= 2.0 * LENS_CARD + theme::SP_4;
         let width = if side_by_side { (ui.available_width() - theme::SP_4) / 2.0 } else { ui.available_width() }.min(520.0);
+        // Edited as one copy, stored back where each part belongs (see Config::set_lenses).
+        let mut look = cfg.lenses();
+        let wheel = &mut cfg.zoom_wheel;
         if side_by_side {
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, cfg, Bind::Zoom, width);
+                self.lens_card(ui, &mut look, wheel, Bind::Zoom, width);
                 ui.add_space(theme::SP_4);
-                self.lens_card(ui, cfg, Bind::Invert, width);
+                self.lens_card(ui, &mut look, wheel, Bind::Invert, width);
             });
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, cfg, Bind::Filter, width);
+                self.lens_card(ui, &mut look, wheel, Bind::Filter, width);
                 ui.add_space(theme::SP_4);
-                look_card(ui, &mut cfg.grade, width);
+                look_card(ui, &mut look.grade, width);
             });
         } else {
-            self.lens_card(ui, cfg, Bind::Zoom, width);
-            self.lens_card(ui, cfg, Bind::Invert, width);
-            self.lens_card(ui, cfg, Bind::Filter, width);
-            look_card(ui, &mut cfg.grade, width);
+            self.lens_card(ui, &mut look, wheel, Bind::Zoom, width);
+            self.lens_card(ui, &mut look, wheel, Bind::Invert, width);
+            self.lens_card(ui, &mut look, wheel, Bind::Filter, width);
+            look_card(ui, &mut look.grade, width);
         }
+        cfg.set_lenses(look);
     }
 
-    fn lens_card(&mut self, ui: &mut Ui, cfg: &mut Config, bind: Bind, width: f32) {
+    fn lens_card(&mut self, ui: &mut Ui, look: &mut LensLook, zoom_wheel: &mut bool, bind: Bind, width: f32) {
         ui.vertical(|ui| {
             ui.set_width(width);
             card_full(ui, |ui| {
                 let (lens, ic, title, color, id) = match bind {
-                    Bind::Zoom => (&mut cfg.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, "zoom"),
-                    Bind::Invert => (&mut cfg.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, "invert"),
-                    _ => (&mut cfg.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter"),
+                    Bind::Zoom => (&mut look.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, "zoom"),
+                    Bind::Invert => (&mut look.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, "invert"),
+                    _ => (&mut look.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter"),
                 };
                 lens_title(ui, ic, title, color);
                 lens_editor(ui, id, lens, bind == Bind::Zoom);
                 if bind == Bind::Zoom {
-                    ui.checkbox(&mut cfg.zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
+                    ui.checkbox(zoom_wheel, t("Mouse wheel zooms while the lens is on", "Mausrad zoomt, solange die Lupe an ist"));
                 }
                 egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key));
             });

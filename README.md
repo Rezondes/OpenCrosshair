@@ -16,6 +16,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
   - Color inversion
   - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten, color vision aids, Highlight red) plus auto contrast, contrast, brightness, mid tones, saturation, sharpness, a color vision aid (protan, deutan, tritan) and a hue highlight that keeps one hue vivid and grays out the rest
 - Lenses fade in and out (0 to 300 ms, 80 ms by default)
+- A profile can keep its own lens look (shapes, sizes, magnification, filter); the lens keys stay the same for all profiles
 - HDR desktops work too: the lenses show them as on an SDR screen
 - The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two
 - The lenses run on the GPU (Desktop Duplication, a Direct3D 11 shader, DirectComposition); where that is unavailable they fall back to the CPU
@@ -60,7 +61,7 @@ Hotkeys are read by polling, so the program in front still receives the key. The
 
 Config: `%APPDATA%\OpenCrosshair\config.json`. A config that cannot be parsed, or stays locked by another program for more than about a second, is kept as `config.json.bak` and the app starts with the defaults. Autostart is the registry value `OpenCrosshair` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; every start rewrites its path, so moving the exe does not break it.
 
-Share codes contain the crosshair including its image, but never the game binding.
+Share codes contain the crosshair including its image, but never the game binding or the profile's own lens look.
 
 ## Limits
 

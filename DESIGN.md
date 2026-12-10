@@ -73,7 +73,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 
 - Sidebar 230 px, fixed. Window minimum 860 x 560.
 - Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits.
-- Lens page: the fade slider on top, then two rows of two cards (zoom and inversion; filter lens and filter look) side by side from 860 px of content width, stacked below that; each at most 520 px wide. The filter look card shows presets, color vision aid and hue highlight; the sliders sit in a collapsed "Fine tuning" section.
+- Lens page: the per-profile switch and the fade slider on top, then two rows of two cards (zoom and inversion; filter lens and filter look) side by side from 860 px of content width, stacked below that; each at most 520 px wide. The filter look card shows presets, color vision aid and hue highlight; the sliders sit in a collapsed "Fine tuning" section.
 - Hotkeys, Share, General: content at most 760 px wide; longer lines are harder to scan.
 - Scroll areas leave a 12 px lane for the scroll bar, so it never sits on a card edge.
 

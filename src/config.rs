@@ -229,6 +229,8 @@ pub struct Crosshair {
     pub game: String,
     /// Switch to the inverted colors where they stand out more against the background.
     pub adaptive_color: bool,
+    /// This profile's own lens look; `None` uses the global one. Not shared.
+    pub lenses: Option<LensLook>,
 }
 
 impl Default for Crosshair {
@@ -245,6 +247,7 @@ impl Default for Crosshair {
             image: ImageLayer::default(),
             game: String::new(),
             adaptive_color: false,
+            lenses: None,
         }
     }
 }
@@ -430,6 +433,23 @@ impl Default for ColorGrade {
     }
 }
 
+/// How the three lenses look. Their keys and key modes are always the global ones
+/// (`Config::zoom` and so on), so switching profiles never moves a key.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct LensLook {
+    pub zoom: Lens,
+    pub invert: Lens,
+    pub filter: Lens,
+    pub grade: ColorGrade,
+}
+
+impl Default for LensLook {
+    fn default() -> Self {
+        Config::default().lenses()
+    }
+}
+
 /// Everything a key can be bound to. A new binding needs: a variant in `ALL`, its slot
 /// in `Config::hotkey_mut` and `Config::hotkeys`, its action in `overlay::hotkeys`,
 /// and a row in the hotkeys page (or a lens card). Key capture and the specificity
@@ -549,6 +569,12 @@ impl Crosshair {
         self.ring.radius = clamp_to(self.ring.radius, &RING_RADIUS);
         self.ring.thickness = clamp_to(self.ring.thickness, &RING_THICKNESS);
         clamp_outline(&mut self.ring.outline);
+        if let Some(l) = &mut self.lenses {
+            l.zoom.sanitize();
+            l.invert.sanitize();
+            l.filter.sanitize();
+            l.grade.sanitize();
+        }
         let img = &mut self.image;
         img.scale = clamp_to(finite(img.scale, 1.0), &IMAGE_SCALE);
         match img.bytes().as_deref().and_then(ImageLayer::png_size) {
@@ -590,9 +616,9 @@ impl Crosshair {
         }
     }
 
-    /// The crosshair as it leaves this machine: the game binding is personal.
+    /// The crosshair as it leaves this machine: the game binding and the lens look are personal.
     pub fn shareable(&self) -> Crosshair {
-        Crosshair { game: String::new(), ..self.clone() }
+        Crosshair { game: String::new(), lenses: None, ..self.clone() }
     }
 
     pub fn to_share_code(&self) -> String {
@@ -613,6 +639,7 @@ impl Crosshair {
         };
         let mut c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("{} {e}", t("Invalid crosshair:", "Ungültiges Crosshair:")))?;
         c.game.clear();
+        c.lenses = None;
         c.sanitize();
         Ok(c)
     }
@@ -703,6 +730,29 @@ impl Config {
 
     pub fn crosshair(&self) -> &Crosshair {
         &self.profiles[self.active]
+    }
+
+    /// The lenses in use: the active profile's own look if it has one, else the
+    /// global look, with the global keys and key modes either way.
+    pub fn lenses(&self) -> LensLook {
+        let global = LensLook { zoom: self.zoom, invert: self.invert, filter: self.filter, grade: self.grade };
+        let Some(mut own) = self.crosshair().lenses else { return global };
+        for (o, g) in [(&mut own.zoom, &global.zoom), (&mut own.invert, &global.invert), (&mut own.filter, &global.filter)] {
+            (o.key, o.mode) = (g.key, g.mode);
+        }
+        own
+    }
+
+    /// Stores an edited [`Config::lenses`]: keys and key modes globally, the look
+    /// where it came from (the active profile or the global one).
+    pub fn set_lenses(&mut self, look: LensLook) {
+        for (g, l) in [(&mut self.zoom, &look.zoom), (&mut self.invert, &look.invert), (&mut self.filter, &look.filter)] {
+            (g.key, g.mode) = (l.key, l.mode);
+        }
+        match &mut self.profiles[self.active].lenses {
+            Some(own) => *own = look,
+            None => (self.zoom, self.invert, self.filter, self.grade) = (look.zoom, look.invert, look.filter, look.grade),
+        }
     }
 
     pub fn path() -> PathBuf {
@@ -902,9 +952,25 @@ mod tests {
     }
 
     #[test]
-    fn shareable_drops_only_the_game_binding() {
-        let c = Crosshair { name: "Mine".into(), game: "cs2.exe".into(), ..Crosshair::default() };
-        assert_eq!(c.shareable(), Crosshair { game: String::new(), ..c.clone() });
+    fn shareable_drops_only_the_personal_parts() {
+        let c = Crosshair { name: "Mine".into(), game: "cs2.exe".into(), lenses: Some(LensLook::default()), ..Crosshair::default() };
+        assert_eq!(c.shareable(), Crosshair { game: String::new(), lenses: None, ..c.clone() });
+    }
+
+    #[test]
+    fn a_profile_can_have_its_own_lens_look_but_not_its_own_keys() {
+        let mut cfg = Config::default();
+        cfg.add_profile(Crosshair { lenses: Some(LensLook::default()), ..Crosshair::default() });
+        let mut look = cfg.lenses();
+        look.zoom.factor = 6.0;
+        look.zoom.key = Hotkey::new(0x41);
+        cfg.set_lenses(look);
+        assert_eq!(cfg.crosshair().lenses.unwrap().zoom.factor, 6.0, "look goes to the profile");
+        assert_eq!(cfg.zoom.factor, Config::default().zoom.factor, "global look untouched");
+        assert_eq!(cfg.zoom.key, Hotkey::new(0x41), "key goes global");
+        cfg.active = 0;
+        assert_eq!(cfg.lenses().zoom.factor, Config::default().zoom.factor, "other profile: global look");
+        assert_eq!(cfg.lenses().zoom.key, Hotkey::new(0x41), "same key everywhere");
     }
 
     #[test]
