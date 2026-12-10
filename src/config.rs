@@ -1,0 +1,541 @@
+//! Data model, persistence and share codes.
+//!
+//! Everything loaded from disk or imported from a share code is untrusted:
+//! `sanitize` clamps every number so a hostile value cannot make the
+//! renderer allocate huge buffers.
+
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// RGBA, not premultiplied.
+pub type Rgba = [u8; 4];
+
+pub const SHARE_PREFIX: &str = "OCH1:";
+pub const MAX_LEN: u32 = 200;
+pub const MAX_THICK: u32 = 50;
+pub const MAX_RADIUS: u32 = 400;
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Outline {
+    pub enabled: bool,
+    pub thickness: u32,
+    pub color: Rgba,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self { enabled: true, thickness: 1, color: [0, 0, 0, 255] }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Lines {
+    pub enabled: bool,
+    pub length: u32,
+    pub thickness: u32,
+    pub gap: u32,
+    /// Hide the top arm (T-style).
+    pub t_style: bool,
+    pub color: Rgba,
+    pub outline: Outline,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            length: 8,
+            thickness: 2,
+            gap: 4,
+            t_style: false,
+            color: [0, 255, 0, 255],
+            outline: Outline::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum DotShape {
+    #[default]
+    Square,
+    Circle,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Dot {
+    pub enabled: bool,
+    pub size: u32,
+    pub shape: DotShape,
+    pub color: Rgba,
+    pub outline: Outline,
+}
+
+impl Default for Dot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            size: 2,
+            shape: DotShape::Square,
+            color: [0, 255, 0, 255],
+            outline: Outline::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Ring {
+    pub enabled: bool,
+    pub radius: u32,
+    pub thickness: u32,
+    pub color: Rgba,
+    pub outline: Outline,
+}
+
+impl Default for Ring {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            radius: 12,
+            thickness: 1,
+            color: [0, 255, 0, 255],
+            outline: Outline { enabled: false, ..Outline::default() },
+        }
+    }
+}
+
+/// Optional PNG drawn under the vector parts.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct ImageLayer {
+    /// PNG file, base64. Empty = no image.
+    pub png: String,
+    pub scale: f32,
+    /// Filled in by `sanitize` from the PNG header, never trusted from input.
+    #[serde(skip)]
+    pub size: (u32, u32),
+}
+
+impl Default for ImageLayer {
+    fn default() -> Self {
+        Self { png: String::new(), scale: 1.0, size: (0, 0) }
+    }
+}
+
+impl ImageLayer {
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        if self.png.is_empty() { None } else { STANDARD.decode(&self.png).ok() }
+    }
+
+    /// Width and height from the PNG header, if the file is small enough to accept.
+    pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+        if bytes.len() > MAX_IMAGE_BYTES || bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+            return None;
+        }
+        let be = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+        let (w, h) = (be(16), be(20));
+        (w > 0 && h > 0 && w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE).then_some((w, h))
+    }
+
+    pub fn from_png(bytes: &[u8]) -> Result<Self, String> {
+        let size = Self::png_size(bytes).ok_or(format!("PNG only, at most {MAX_IMAGE_SIDE}x{MAX_IMAGE_SIDE} px and {} KB", MAX_IMAGE_BYTES / 1024))?;
+        tiny_skia::Pixmap::decode_png(bytes).map_err(|e| format!("Broken PNG: {e}"))?;
+        Ok(Self { png: STANDARD.encode(bytes), scale: 1.0, size })
+    }
+}
+
+pub const MAX_IMAGE_SIDE: u32 = 256;
+pub const MAX_IMAGE_BYTES: usize = 256 * 1024;
+
+/// One crosshair design. This is what gets shared.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Crosshair {
+    pub name: String,
+    pub opacity: f32,
+    /// Degrees, clockwise.
+    pub rotation: f32,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub lines: Lines,
+    pub dot: Dot,
+    pub ring: Ring,
+    pub image: ImageLayer,
+    /// Game executable (e.g. `cs2.exe`) that activates this profile. Not shared.
+    pub game: String,
+}
+
+impl Default for Crosshair {
+    fn default() -> Self {
+        Self {
+            name: "Default".into(),
+            opacity: 1.0,
+            rotation: 0.0,
+            offset_x: 0,
+            offset_y: 0,
+            lines: Lines::default(),
+            dot: Dot::default(),
+            ring: Ring::default(),
+            image: ImageLayer::default(),
+            game: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum KeyMode {
+    #[default]
+    Hold,
+    Toggle,
+}
+
+/// A key plus required modifiers. `key` is a Windows virtual-key code, 0 = unbound.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+#[serde(from = "HotkeyRepr")]
+pub struct Hotkey {
+    pub key: u32,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Hotkey {
+    pub const fn new(key: u32) -> Self {
+        Self { key, ctrl: false, shift: false, alt: false }
+    }
+}
+
+/// Older configs stored a bare key code.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HotkeyRepr {
+    Plain(u32),
+    Full {
+        key: u32,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        alt: bool,
+    },
+}
+
+impl From<HotkeyRepr> for Hotkey {
+    fn from(r: HotkeyRepr) -> Self {
+        match r {
+            HotkeyRepr::Plain(key) => Hotkey::new(key),
+            HotkeyRepr::Full { key, ctrl, shift, alt } => Hotkey { key, ctrl, shift, alt },
+        }
+    }
+}
+
+/// Zoom or color inversion lens around the screen center.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Lens {
+    pub radius: u32,
+    /// Magnification; ignored for the inversion lens.
+    pub factor: f32,
+    pub border: u32,
+    pub border_color: Rgba,
+    pub mode: KeyMode,
+    pub key: Hotkey,
+}
+
+impl Default for Lens {
+    fn default() -> Self {
+        Self {
+            radius: 150,
+            factor: 3.0,
+            border: 2,
+            border_color: [255, 255, 255, 200],
+            mode: KeyMode::Hold,
+            key: Hotkey::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub toggle_crosshair: Hotkey,
+    pub next_profile: Hotkey,
+    pub prev_profile: Hotkey,
+    pub open_settings: Hotkey,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            toggle_crosshair: Hotkey::new(0x77), // F8
+            next_profile: Hotkey::new(0x76),     // F7
+            prev_profile: Hotkey::new(0x75),     // F6
+            open_settings: Hotkey::new(0x78),    // F9
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    German,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub profiles: Vec<Crosshair>,
+    pub active: usize,
+    pub zoom: Lens,
+    pub invert: Lens,
+    pub hotkeys: Hotkeys,
+    /// Hide the crosshair from OBS, screenshots and other capture.
+    pub hide_from_capture: bool,
+    /// Show the overlay only while a game assigned to a profile has focus.
+    pub only_in_games: bool,
+    /// Monitor device name (`\\.\DISPLAY2`); empty = primary.
+    pub monitor: String,
+    pub language: Language,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            profiles: vec![Crosshair::default()],
+            active: 0,
+            zoom: Lens { key: Hotkey::new(0x06), ..Lens::default() }, // Mouse 5
+            invert: Lens { radius: 100, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            hotkeys: Hotkeys::default(),
+            hide_from_capture: false,
+            only_in_games: false,
+            monitor: String::new(),
+            language: Language::System,
+        }
+    }
+}
+
+fn clamp_outline(o: &mut Outline) {
+    o.thickness = o.thickness.min(MAX_THICK);
+}
+
+fn clamp_key(h: &mut Hotkey) {
+    if h.key > 0xFE {
+        *h = Hotkey::default();
+    }
+}
+
+impl Crosshair {
+    pub fn sanitize(&mut self) {
+        let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
+        truncate_chars(&mut self.name, 64);
+        truncate_chars(&mut self.game, 260);
+        self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
+        self.rotation = finite(self.rotation, 0.0).rem_euclid(360.0);
+        self.offset_x = self.offset_x.clamp(-500, 500);
+        self.offset_y = self.offset_y.clamp(-500, 500);
+        let l = &mut self.lines;
+        l.length = l.length.min(MAX_LEN);
+        l.thickness = l.thickness.clamp(1, MAX_THICK);
+        l.gap = l.gap.min(MAX_LEN);
+        clamp_outline(&mut l.outline);
+        self.dot.size = self.dot.size.clamp(1, MAX_THICK);
+        clamp_outline(&mut self.dot.outline);
+        self.ring.radius = self.ring.radius.clamp(1, MAX_LEN);
+        self.ring.thickness = self.ring.thickness.clamp(1, MAX_THICK);
+        clamp_outline(&mut self.ring.outline);
+        let img = &mut self.image;
+        img.scale = finite(img.scale, 1.0).clamp(0.1, 4.0);
+        match img.bytes().as_deref().and_then(ImageLayer::png_size) {
+            Some(size) => img.size = size,
+            None => *img = ImageLayer::default(),
+        }
+    }
+
+    /// Half the side of a square that holds the whole crosshair, offset included.
+    pub fn extent(&self) -> i32 {
+        let o = |o: &Outline| if o.enabled { o.thickness } else { 0 };
+        let lines = self.lines.gap + self.lines.length + self.lines.thickness + o(&self.lines.outline);
+        let ring = self.ring.radius + self.ring.thickness + o(&self.ring.outline);
+        let dot = self.dot.size + o(&self.dot.outline);
+        let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
+        // Rotation can push a corner out by up to sqrt(2).
+        let r = (lines.max(ring).max(dot).max(image) as f32 * 1.42).ceil() as i32 + 2;
+        r + self.offset_x.abs().max(self.offset_y.abs())
+    }
+
+    pub fn to_share_code(&self) -> String {
+        let shared = Crosshair { game: String::new(), ..self.clone() };
+        let json = serde_json::to_vec(&shared).expect("crosshair serializes");
+        format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(json))
+    }
+
+    /// Accepts a share code or plain JSON.
+    pub fn from_share_code(code: &str) -> Result<Self, String> {
+        let code = code.trim();
+        if code.len() > 1024 * 1024 {
+            return Err("Code is too long.".into());
+        }
+        let json = match code.strip_prefix(SHARE_PREFIX) {
+            Some(b64) => URL_SAFE_NO_PAD.decode(b64.trim()).map_err(|e| format!("Invalid code: {e}"))?,
+            None if code.starts_with('{') => code.as_bytes().to_vec(),
+            None => return Err(format!("Code must start with {SHARE_PREFIX}")),
+        };
+        let mut c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("Invalid crosshair: {e}"))?;
+        c.game.clear();
+        c.sanitize();
+        Ok(c)
+    }
+}
+
+fn truncate_chars(s: &mut String, max: usize) {
+    if let Some((i, _)) = s.char_indices().nth(max) {
+        s.truncate(i);
+    }
+}
+
+impl Lens {
+    fn sanitize(&mut self) {
+        self.radius = self.radius.clamp(10, MAX_RADIUS);
+        self.factor = if self.factor.is_finite() { self.factor.clamp(1.0, 10.0) } else { 2.0 };
+        self.border = self.border.min(MAX_THICK);
+        clamp_key(&mut self.key);
+    }
+}
+
+impl Config {
+    pub fn sanitize(&mut self) {
+        self.profiles.truncate(500);
+        if self.profiles.is_empty() {
+            self.profiles.push(Crosshair::default());
+        }
+        self.profiles.iter_mut().for_each(Crosshair::sanitize);
+        self.active = self.active.min(self.profiles.len() - 1);
+        self.zoom.sanitize();
+        self.invert.sanitize();
+        let h = &mut self.hotkeys;
+        for k in [&mut h.toggle_crosshair, &mut h.next_profile, &mut h.prev_profile, &mut h.open_settings] {
+            clamp_key(k);
+        }
+        truncate_chars(&mut self.monitor, 64);
+    }
+
+    pub fn crosshair(&self) -> &Crosshair {
+        &self.profiles[self.active]
+    }
+
+    pub fn path() -> PathBuf {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
+        base.join("OpenCrosshair").join("config.json")
+    }
+
+    /// Missing or broken file gives the defaults; a broken file is kept as `.bak`.
+    /// The flag says whether a config file existed.
+    pub fn load() -> (Self, bool) {
+        let path = Self::path();
+        let (mut cfg, existed) = match std::fs::read(&path) {
+            Ok(bytes) => (
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                    let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+                    Config::default()
+                }),
+                true,
+            ),
+            Err(_) => (Config::default(), false),
+        };
+        cfg.sanitize();
+        (cfg, existed)
+    }
+
+    /// Writes to a temp file first so a crash never leaves a half-written config.
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)
+    }
+}
+
+/// Built-in starting points, offered as "add from template".
+pub fn presets() -> Vec<Crosshair> {
+    let green = [0, 255, 0, 255];
+    let cyan = [0, 255, 255, 255];
+    let off = Outline { enabled: false, ..Outline::default() };
+    let base = |name: &str| Crosshair { name: name.into(), ..Crosshair::default() };
+    vec![
+        base("Classic"),
+        Crosshair { lines: Lines { length: 5, thickness: 1, gap: 2, color: cyan, ..Lines::default() }, ..base("Small precise") },
+        Crosshair {
+            lines: Lines { enabled: false, ..Lines::default() },
+            dot: Dot { enabled: true, size: 4, shape: DotShape::Circle, color: [255, 40, 40, 255], ..Dot::default() },
+            ..base("Red dot")
+        },
+        Crosshair { dot: Dot { enabled: true, ..Dot::default() }, lines: Lines { gap: 3, ..Lines::default() }, ..base("Cross + dot") },
+        Crosshair { lines: Lines { t_style: true, ..Lines::default() }, ..base("T-shape") },
+        Crosshair { rotation: 45.0, lines: Lines { gap: 3, length: 7, ..Lines::default() }, ..base("X") },
+        Crosshair {
+            lines: Lines { enabled: false, ..Lines::default() },
+            dot: Dot { enabled: true, size: 2, color: green, ..Dot::default() },
+            ring: Ring { enabled: true, radius: 14, thickness: 2, color: green, outline: Outline::default() },
+            ..base("Circle dot")
+        },
+        Crosshair {
+            lines: Lines { length: 60, thickness: 1, gap: 6, color: [0, 0, 0, 255], outline: off, ..Lines::default() },
+            dot: Dot { enabled: true, size: 2, color: [255, 0, 0, 255], outline: off, ..Dot::default() },
+            ..base("Sniper")
+        },
+        Crosshair {
+            lines: Lines { length: 4, thickness: 2, gap: 8, color: [255, 0, 255, 255], ..Lines::default() },
+            ring: Ring { enabled: true, radius: 20, thickness: 1, color: [255, 0, 255, 160], ..Ring::default() },
+            ..base("Shotgun")
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_code_roundtrip_and_clamp() {
+        let mut c = Crosshair::default();
+        c.name = "Test".into();
+        c.lines.length = 42;
+        c.ring.enabled = true;
+        c.game = "secret.exe".into();
+        let back = Crosshair::from_share_code(&c.to_share_code()).unwrap();
+        assert_eq!(back, Crosshair { game: String::new(), ..c }, "game binding is not shared");
+
+        // Hostile values get clamped, garbage is rejected.
+        let evil = r#"{"lines":{"length":4000000000,"thickness":0},"opacity":7.0,"image":{"png":"bm90IGEgcG5n"}}"#;
+        let e = Crosshair::from_share_code(evil).unwrap();
+        assert_eq!((e.lines.length, e.lines.thickness, e.opacity), (MAX_LEN, 1, 1.0));
+        assert!(e.image.png.is_empty(), "non-PNG image is dropped");
+        assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
+        assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn old_hotkey_format_still_loads() {
+        let cfg: Config = serde_json::from_str(r#"{"hotkeys":{"toggle_crosshair":119},"zoom":{"key":{"key":6,"shift":true}}}"#).unwrap();
+        assert_eq!(cfg.hotkeys.toggle_crosshair, Hotkey::new(0x77));
+        assert_eq!(cfg.zoom.key, Hotkey { key: 6, shift: true, ..Hotkey::default() });
+    }
+
+    #[test]
+    fn presets_are_sane() {
+        for mut p in presets() {
+            let before = p.clone();
+            p.sanitize();
+            assert_eq!(p, before, "preset {} survives sanitize unchanged", p.name);
+        }
+    }
+}

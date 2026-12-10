@@ -1,0 +1,145 @@
+//! Small Windows queries: monitors, the foreground program, autostart.
+
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn from_wide(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+pub struct Monitor {
+    /// Device name like `\\.\DISPLAY1`, stable across restarts.
+    pub name: String,
+    pub rect: RECT,
+    pub primary: bool,
+}
+
+impl Monitor {
+    pub fn center(&self) -> (i32, i32) {
+        ((self.rect.left + self.rect.right) / 2, (self.rect.top + self.rect.bottom) / 2)
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top)
+    }
+}
+
+unsafe extern "system" fn collect(hmon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows_sys::core::BOOL {
+    unsafe {
+        let list = &mut *(data as *mut Vec<Monitor>);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, &mut info as *mut _ as *mut MONITORINFO) != 0 {
+            list.push(Monitor {
+                name: from_wide(&info.szDevice),
+                rect: info.monitorInfo.rcMonitor,
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+        1
+    }
+}
+
+/// All monitors, primary first.
+pub fn monitors() -> Vec<Monitor> {
+    let mut list: Vec<Monitor> = Vec::new();
+    unsafe { EnumDisplayMonitors(null_mut(), null(), Some(collect), &mut list as *mut _ as LPARAM) };
+    list.sort_by_key(|m| (!m.primary, m.name.clone()));
+    list
+}
+
+/// Center of the named monitor, or of the primary one if it is gone.
+pub fn monitor_center(name: &str) -> (i32, i32) {
+    let list = monitors();
+    list.iter()
+        .find(|m| m.name == name)
+        .or_else(|| list.iter().find(|m| m.primary))
+        .map(Monitor::center)
+        .unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2) })
+}
+
+/// File name of the program owning the foreground window, lowercase (`cs2.exe`).
+pub fn foreground_exe() -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit(['\\', '/']).next().map(str::to_lowercase)
+    }
+}
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "OpenCrosshair";
+
+fn run_key(access: REG_SAM_FLAGS) -> Option<HKEY> {
+    let mut key = null_mut();
+    let r = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, access, &mut key) };
+    (r == ERROR_SUCCESS).then_some(key)
+}
+
+pub fn autostart_enabled() -> bool {
+    let Some(key) = run_key(KEY_QUERY_VALUE) else { return false };
+    unsafe {
+        let found = RegQueryValueExW(key, wide(RUN_VALUE).as_ptr(), null(), null_mut(), null_mut(), null_mut()) == ERROR_SUCCESS;
+        RegCloseKey(key);
+        found
+    }
+}
+
+/// Points the autostart entry at the current exe, or removes it.
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let key = run_key(KEY_SET_VALUE).ok_or("Cannot open the autostart registry key.")?;
+    let r = unsafe {
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd = wide(&format!("\"{}\" --minimized", exe.display()));
+            RegSetValueExW(key, wide(RUN_VALUE).as_ptr(), 0, REG_SZ, cmd.as_ptr() as *const u8, (cmd.len() * 2) as u32)
+        } else {
+            let r = RegDeleteValueW(key, wide(RUN_VALUE).as_ptr());
+            if r == ERROR_FILE_NOT_FOUND { ERROR_SUCCESS } else { r }
+        }
+    };
+    unsafe { RegCloseKey(key) };
+    if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("Registry error {r}")) }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Touches the real autostart entry, so it only runs on request:
+    /// `cargo test -- --ignored`
+    #[test]
+    #[ignore]
+    fn autostart_roundtrip() {
+        if super::autostart_enabled() {
+            return; // leave a real user setting alone
+        }
+        super::set_autostart(true).unwrap();
+        assert!(super::autostart_enabled());
+        super::set_autostart(false).unwrap();
+        assert!(!super::autostart_enabled());
+        super::set_autostart(false).unwrap(); // removing twice is fine
+    }
+}

@@ -1,0 +1,80 @@
+# OpenCrosshair
+
+Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable exe, no installer, no runtime.
+
+## Features
+
+- Crosshair editor with live preview: lines (length, thickness, gap, T-style), center dot (square or circle), circle, outlines, colors, opacity, rotation, offset
+- Custom image crosshairs: load a PNG (up to 256x256 px), scale it, combine it with the shapes
+- Templates: Classic, Small precise, Red dot, Cross + dot, T-shape, X, Circle dot, Sniper, Shotgun
+- Profiles: create, duplicate, delete, switch by hotkey or tray menu
+- Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
+- Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
+- Zoom lens around the screen center (hold or toggle, 1x to 10x)
+- Color inversion lens (hold or toggle), can be combined with zoom
+- Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
+- Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)
+- Start with Windows (starts hidden in the tray)
+- Monitor choice for multi-monitor setups
+- German and English interface, follows the Windows language by default
+- Option to hide the crosshair from recordings and screenshots
+
+## Build and run
+
+```powershell
+cargo build --release
+.\target\release\opencrosshair.exe
+```
+
+Tests: `cargo test`. `cargo test -- --ignored` also runs a test that briefly writes and removes the real autostart registry entry.
+
+The build draws the app icon (`src/icon.rs`) and embeds it with version info into the exe. This needs `rc.exe` from the Windows SDK, which comes with the Visual Studio C++ build tools.
+
+## Usage
+
+- Closing the settings window only hides it. The overlay and the tray icon keep running.
+- Bring the settings window back with a click on the tray icon, the hotkey (default F9) or by starting `opencrosshair.exe` again.
+- "Quit" in the settings window or the tray menu ends the program.
+- `opencrosshair.exe --minimized` starts without showing the settings window (used by autostart). The first start ever always shows it.
+
+Default hotkeys:
+
+| Action | Key |
+|---|---|
+| Show / hide crosshair | F8 |
+| Next / previous profile | F7 / F6 |
+| Open settings | F9 |
+| Zoom (hold) | Mouse 5 |
+| Color inversion (toggle) | unbound |
+
+Hotkeys are read by polling, so the game still receives the key. They are ignored while the settings window has focus. A key without modifiers fires regardless of held modifiers, so a plain zoom key works while sprinting with Shift.
+
+Config: `%APPDATA%\OpenCrosshair\config.json`. A config that cannot be read is kept as `config.json.bak` and replaced by the defaults. Autostart is the registry value `OpenCrosshair` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; every start rewrites its path, so moving the exe does not break it.
+
+Share codes contain the crosshair including its image, but never the game binding.
+
+## Limits
+
+- Works in windowed and borderless fullscreen. Exclusive fullscreen draws over every other window, the overlay included.
+- Hotkeys may not be seen while a program running as administrator has focus. Run OpenCrosshair as administrator too if that happens.
+- A game whose anti-cheat protects its process may not be recognized for game profiles.
+- The zoom and inversion lenses are excluded from screen capture (they would otherwise capture themselves). They never show up in OBS or screenshots. While a lens is on, the crosshair is hidden from capture as well.
+- The lenses capture the screen with GDI, which runs at the monitor refresh rate and costs roughly 15 % of one CPU core while a lens is on.
+- Started with `--minimized`, the settings window shows for a single frame before it hides.
+- Some games and anti-cheat systems forbid overlays or zoom tools. Check the rules of the game before using them.
+
+## Layout
+
+| File | Content |
+|---|---|
+| `src/main.rs` | Startup, single instance, settings window launch |
+| `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
+| `src/render.rs` | Crosshair, image and lens rendering (tiny-skia) |
+| `src/overlay.rs` | Overlay windows, screen capture, hotkeys, game detection, autosave |
+| `src/tray.rs` | Tray icon and its menu |
+| `src/system.rs` | Monitors, foreground program, autostart |
+| `src/input.rs` | Key polling, combo capture, key names |
+| `src/i18n.rs` | English / German switch |
+| `src/icon.rs` | App icon, drawn in code (also used by `build.rs`) |
+| `src/gui.rs` | Settings window (egui) |
+| `build.rs` | Embeds icon and version info into the exe |

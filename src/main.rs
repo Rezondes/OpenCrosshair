@@ -1,0 +1,80 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod gui;
+mod i18n;
+mod icon;
+mod input;
+mod overlay;
+mod render;
+mod system;
+mod tray;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+/// Also the lookup key for the second-instance handoff, so keep it distinct
+/// from a likely Explorer folder title.
+const TITLE: &str = "OpenCrosshair Settings";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn main() -> eframe::Result {
+    unsafe {
+        // Physical pixels everywhere, before any window exists, so the screen center is exact.
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // One instance only: a second launch brings the hidden settings window back.
+        CreateMutexW(std::ptr::null(), 0, wide("OpenCrosshair.SingleInstance").as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let hwnd = FindWindowW(std::ptr::null(), wide(TITLE).as_ptr());
+            if !hwnd.is_null() {
+                overlay::bring_to_front(hwnd);
+            }
+            return Ok(());
+        }
+    }
+
+    let (cfg, existed) = config::Config::load();
+    i18n::set(cfg.language);
+    // Keeps the autostart entry valid after the exe was moved.
+    // Debug builds leave it alone, or a test run would repoint it at target\debug.
+    if !cfg!(debug_assertions) && system::autostart_enabled() {
+        let _ = system::set_autostart(true);
+    }
+    // Autostart passes --minimized; the very first start always shows the window.
+    let minimized = existed && std::env::args().any(|a| a == "--minimized");
+
+    let shared = Arc::new(overlay::Shared::new(cfg));
+    let overlay_shared = shared.clone();
+    std::thread::spawn(move || overlay::run(overlay_shared));
+
+    let icon_side = 64;
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_inner_size([920.0, 640.0])
+            .with_min_inner_size([760.0, 500.0])
+            .with_icon(eframe::egui::IconData { rgba: icon::rgba(icon_side), width: icon_side, height: icon_side }),
+        ..Default::default()
+    };
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = cc.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw()
+            {
+                shared.settings_hwnd.store(w.hwnd.get(), Ordering::Relaxed);
+            }
+            let _ = shared.egui.set(cc.egui_ctx.clone());
+            Ok(Box::new(gui::App::new(shared, minimized)))
+        }),
+    )
+}

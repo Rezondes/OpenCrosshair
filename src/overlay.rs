@@ -1,0 +1,415 @@
+//! The overlay thread: two click-through layered windows (crosshair and lens),
+//! hotkey polling, screen capture for the lenses, and config autosave.
+//!
+//! The lens window is excluded from screen capture, otherwise the lens would
+//! capture itself. The crosshair window stays capturable (OBS sees it) unless
+//! the user turns on `hide_from_capture`.
+
+use crate::config::{Config, Hotkey, KeyMode, Lens};
+use crate::input::{self, Keys};
+use crate::{i18n, render, system, tray};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub struct State {
+    pub cfg: Config,
+    /// Bumped on every config change so readers can skip unchanged frames.
+    pub revision: u64,
+    pub changed_at: Option<Instant>,
+    pub visible: bool,
+    pub zoom_on: bool,
+    pub invert_on: bool,
+    /// The settings window is waiting for a key to bind.
+    pub binding: bool,
+}
+
+impl State {
+    pub fn mark_changed(&mut self) {
+        self.revision += 1;
+        self.changed_at = Some(Instant::now());
+    }
+
+    /// Saves now if anything changed since the last save.
+    pub fn save_if_changed(&mut self) {
+        if self.changed_at.take().is_some()
+            && let Err(e) = self.cfg.save()
+        {
+            eprintln!("saving config failed: {e}");
+        }
+    }
+}
+
+pub struct Shared {
+    pub state: Mutex<State>,
+    pub settings_hwnd: AtomicIsize,
+    pub egui: OnceLock<eframe::egui::Context>,
+}
+
+impl Shared {
+    pub fn new(cfg: Config) -> Self {
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, binding: false };
+        Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new() }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic elsewhere must not take the overlay down with it.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn show_settings(&self) {
+        let hwnd = self.settings_hwnd.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            bring_to_front(hwnd as HWND);
+        }
+        if let Some(ctx) = self.egui.get() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// SetForegroundWindow is refused for background processes unless we
+/// share input state with the current foreground thread for a moment.
+pub fn bring_to_front(hwnd: HWND) {
+    unsafe {
+        let fg = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+        let me = GetCurrentThreadId();
+        AttachThreadInput(me, fg, 1);
+        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+        AttachThreadInput(me, fg, 0);
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, m, wp, lp) }
+}
+
+/// Click-through, always-on-top window showing a premultiplied pixmap.
+struct LayeredWindow {
+    hwnd: HWND,
+    screen: HDC,
+    mem: HDC,
+    dib: HBITMAP,
+    bits: *mut u8,
+    side: i32,
+    shown: bool,
+}
+
+impl LayeredWindow {
+    fn new(title: &str) -> Self {
+        unsafe {
+            let class = wide("OpenCrosshairOverlay");
+            let hinst = GetModuleHandleW(null_mut());
+            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+            RegisterClassW(&wc); // fails harmlessly on the second window
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                wide(title).as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            let screen = GetDC(null_mut());
+            Self { hwnd, screen, mem: CreateCompatibleDC(screen), dib: null_mut(), bits: null_mut(), side: 0, shown: false }
+        }
+    }
+
+    fn exclude_from_capture(&self, on: bool) {
+        unsafe { SetWindowDisplayAffinity(self.hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
+    }
+
+    /// Shows `pm` (square) with its top-left corner at screen (`x`, `y`).
+    fn present(&mut self, pm: &Pixmap, x: i32, y: i32) {
+        let side = pm.width() as i32;
+        unsafe {
+            if side != self.side {
+                if !self.dib.is_null() {
+                    DeleteObject(self.dib);
+                }
+                let mut bits = null_mut();
+                self.dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                SelectObject(self.mem, self.dib);
+                self.bits = bits as *mut u8;
+                self.side = side;
+            }
+            let dst = std::slice::from_raw_parts_mut(self.bits, (side * side * 4) as usize);
+            for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+                d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+            }
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            UpdateLayeredWindow(self.hwnd, self.screen, &POINT { x, y }, &SIZE { cx: side, cy: side }, self.mem, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
+            if !self.shown {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                self.shown = true;
+            }
+        }
+    }
+
+    fn hide(&mut self) {
+        if self.shown {
+            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.shown = false;
+        }
+    }
+
+    fn raise(&self) {
+        unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
+fn bitmap_info(side: i32) -> BITMAPINFO {
+    let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = side;
+    bi.bmiHeader.biHeight = -side; // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi
+}
+
+/// GDI screen grab of a square around a point.
+// ponytail: BitBlt waits for the next DWM frame (about one refresh), which also paces the lens loop.
+// Switch to DXGI Desktop Duplication if lens latency ever matters more than code size.
+struct Capture {
+    screen: HDC,
+    mem: HDC,
+    bits: *const u8,
+    side: i32,
+}
+
+impl Capture {
+    fn new() -> Self {
+        unsafe {
+            let screen = GetDC(null_mut());
+            Self { screen, mem: CreateCompatibleDC(screen), bits: std::ptr::null(), side: 0 }
+        }
+    }
+
+    /// BGRA pixels of the `side` x `side` square centered on (`cx`, `cy`).
+    fn grab(&mut self, cx: i32, cy: i32, side: i32) -> &[u8] {
+        unsafe {
+            if side != self.side {
+                let mut bits = null_mut();
+                let dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                let old = SelectObject(self.mem, dib);
+                if self.side != 0 {
+                    DeleteObject(old);
+                }
+                self.bits = bits as *const u8;
+                self.side = side;
+            }
+            BitBlt(self.mem, 0, 0, side, side, self.screen, cx - side / 2, cy - side / 2, SRCCOPY);
+            std::slice::from_raw_parts(self.bits, (side * side * 4) as usize)
+        }
+    }
+}
+
+fn pump_messages() {
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut bool, act: bool) {
+    if lens.key.key == 0 {
+        // Unbinding a toggled-on lens must not leave it stuck on.
+        *on = false;
+        return;
+    }
+    let meant = input::matches(&lens.key, all, m);
+    match lens.mode {
+        KeyMode::Hold => *on = act && meant && keys.is_down(lens.key.key),
+        KeyMode::Toggle if act && meant && keys.went_down(lens.key.key) => *on = !*on,
+        KeyMode::Toggle => {}
+    }
+}
+
+/// Applies hotkeys to the state. Returns true if the settings window should open.
+fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
+    let h = st.cfg.hotkeys;
+    let (zoom, invert) = (st.cfg.zoom, st.cfg.invert);
+    let all = [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, zoom.key, invert.key];
+    // Sample even while suppressed so edges stay correct afterwards.
+    keys.sample(&all);
+    let act = !st.binding && !settings_focused;
+    let m = input::Mods::now();
+    let fired = |k: &Hotkey| act && keys.went_down(k.key) && input::matches(k, &all, m);
+    if fired(&h.toggle_crosshair) {
+        st.visible = !st.visible;
+    }
+    let n = st.cfg.profiles.len();
+    if fired(&h.next_profile) {
+        st.cfg.active = (st.cfg.active + 1) % n;
+        st.mark_changed();
+    }
+    if fired(&h.prev_profile) {
+        st.cfg.active = (st.cfg.active + n - 1) % n;
+        st.mark_changed();
+    }
+    lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
+    lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
+    fired(&h.open_settings)
+}
+
+/// Switches to the profile bound to a game when that game comes to the front.
+/// Returns whether the foreground program is any bound game.
+fn follow_game(st: &mut State, exe: Option<&str>, changed: bool) -> bool {
+    let Some(exe) = exe else { return false };
+    let hit = st.cfg.profiles.iter().position(|p| !p.game.is_empty() && p.game.eq_ignore_ascii_case(exe));
+    // Only on a focus change, so a manual profile switch in-game sticks.
+    if changed && let Some(i) = hit && i != st.cfg.active {
+        st.cfg.active = i;
+        st.mark_changed();
+    }
+    hit.is_some()
+}
+
+pub fn run(shared: Arc<Shared>) {
+    let mut cross_win = LayeredWindow::new("OpenCrosshair crosshair");
+    let mut lens_win = LayeredWindow::new("OpenCrosshair lens");
+    lens_win.exclude_from_capture(true);
+    tray::create(shared.clone());
+    let mut capture = Capture::new();
+    let mut keys = Keys::new();
+
+    let mut seen_rev = u64::MAX;
+    let mut cross = Pixmap::new(1, 1).unwrap();
+    let mut cfg = Config::default();
+    let mut drawn: Option<(u64, (i32, i32))> = None;
+    let mut center = (0, 0);
+    let mut cross_excluded = None;
+    let mut last_housekeeping = Instant::now() - Duration::from_secs(10);
+    let mut last_game_check = last_housekeeping;
+    let mut fg_exe: Option<String> = None;
+    let mut in_game = false;
+
+    loop {
+        pump_messages();
+
+        let fg = unsafe { GetForegroundWindow() } as isize;
+        let settings_focused = fg != 0 && fg == shared.settings_hwnd.load(Ordering::Relaxed);
+        let game_check = last_game_check.elapsed() > Duration::from_millis(250);
+        let (exe_changed, exe) = if game_check {
+            last_game_check = Instant::now();
+            let exe = system::foreground_exe();
+            (exe != fg_exe, Some(exe))
+        } else {
+            (false, None)
+        };
+        if let Some(exe) = exe {
+            fg_exe = exe;
+        }
+        let mut monitor_moved = false;
+        let (visible, zoom_on, invert_on, open_settings) = {
+            let mut st = shared.lock();
+            let open = hotkeys(&mut st, &mut keys, settings_focused);
+            if game_check {
+                in_game = follow_game(&mut st, fg_exe.as_deref(), exe_changed);
+            }
+            if st.revision != seen_rev {
+                seen_rev = st.revision;
+                monitor_moved = st.cfg.monitor != cfg.monitor;
+                cfg = st.cfg.clone();
+                cross = render::crosshair(cfg.crosshair());
+                i18n::set(cfg.language);
+                tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
+            }
+            if st.changed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) {
+                st.save_if_changed();
+            }
+            (st.visible, st.zoom_on, st.invert_on, open)
+        };
+        if open_settings {
+            shared.show_settings();
+        }
+
+        if monitor_moved || last_housekeeping.elapsed() > Duration::from_secs(1) {
+            last_housekeeping = Instant::now();
+            center = system::monitor_center(&cfg.monitor);
+            // Games and other overlays fight for the top; the crosshair must win over our lens too.
+            lens_win.raise();
+            cross_win.raise();
+        }
+
+        // "Only in games" still shows the crosshair while it is being edited.
+        let allowed = !cfg.only_in_games || in_game || settings_focused;
+        if !visible || !allowed {
+            cross_win.hide();
+            drawn = None;
+        } else if drawn != Some((seen_rev, center)) {
+            let half = cross.width() as i32 / 2;
+            cross_win.present(&cross, center.0 - half, center.1 - half);
+            drawn = Some((seen_rev, center));
+        }
+
+        let lenses_allowed = !cfg.only_in_games || in_game;
+        let zoom = (zoom_on && lenses_allowed).then_some(&cfg.zoom);
+        let invert = (invert_on && lenses_allowed).then_some(&cfg.invert);
+        // Screen capture sees layered windows, so the lens would magnify our own crosshair.
+        let exclude = cfg.hide_from_capture || zoom.is_some() || invert.is_some();
+        if cross_excluded != Some(exclude) {
+            cross_win.exclude_from_capture(exclude);
+            cross_excluded = Some(exclude);
+        }
+        if zoom.is_none() && invert.is_none() {
+            lens_win.hide();
+            std::thread::sleep(Duration::from_millis(4));
+            continue;
+        }
+        let (cap_side, out_side) = render::lens_sizes(zoom, invert);
+        let grab = capture.grab(center.0, center.1, cap_side);
+        let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
+        render::lenses(&mut out, grab, cap_side, zoom, invert);
+        let was_shown = lens_win.shown;
+        lens_win.present(&out, center.0 - out_side / 2, center.1 - out_side / 2);
+        if !was_shown {
+            cross_win.raise();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Crosshair;
+
+    #[test]
+    fn game_profile_follows_focus_but_manual_switch_sticks() {
+        let mut cfg = Config::default();
+        cfg.profiles.push(Crosshair { name: "CS".into(), game: "cs2.exe".into(), ..Crosshair::default() });
+        let shared = Shared::new(cfg);
+        let mut st = shared.lock();
+        assert!(follow_game(&mut st, Some("CS2.EXE"), true), "case-insensitive match");
+        assert_eq!(st.cfg.active, 1);
+        st.cfg.active = 0; // manual switch while the game stays in front
+        assert!(follow_game(&mut st, Some("cs2.exe"), false));
+        assert_eq!(st.cfg.active, 0, "no focus change, no override");
+        assert!(!follow_game(&mut st, Some("explorer.exe"), true));
+        assert!(!follow_game(&mut st, None, true));
+    }
+}

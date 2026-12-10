@@ -1,0 +1,153 @@
+//! Notification area icon with a context menu. Lives on the overlay thread,
+//! whose message pump delivers its window messages.
+
+use crate::i18n::t;
+use crate::overlay::Shared;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
+/// Explorer broadcasts this after a restart; the icon must then be added again.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+const WM_TRAY: u32 = WM_APP + 1;
+const ID_OPEN: usize = 1;
+const ID_TOGGLE: usize = 2;
+const ID_QUIT: usize = 3;
+const ID_PROFILE: usize = 100;
+const MAX_MENU_PROFILES: usize = 40;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = 1;
+    nid
+}
+
+fn add_icon(hwnd: HWND) {
+    unsafe {
+        let mut nid = icon_data(hwnd);
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY;
+        // Resource 1 is the app icon embedded by build.rs.
+        nid.hIcon = LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0) as HICON;
+        write_tip(&mut nid, "OpenCrosshair");
+        Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn write_tip(nid: &mut NOTIFYICONDATAW, text: &str) {
+    let w: Vec<u16> = text.encode_utf16().take(nid.szTip.len() - 1).collect();
+    nid.szTip[..w.len()].copy_from_slice(&w);
+    nid.szTip[w.len()] = 0;
+}
+
+pub fn create(shared: Arc<Shared>) {
+    let _ = SHARED.set(shared);
+    unsafe {
+        TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::Relaxed);
+        let class = wide("OpenCrosshairTray");
+        let hinst = GetModuleHandleW(null());
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+        RegisterClassW(&wc);
+        // A real (never shown) window: menus need a window that can take the foreground.
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        HWND_TRAY.store(hwnd as isize, Ordering::Relaxed);
+        add_icon(hwnd);
+    }
+}
+
+pub fn set_tooltip(text: &str) {
+    let hwnd = HWND_TRAY.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    let mut nid = icon_data(hwnd);
+    nid.uFlags = NIF_TIP;
+    write_tip(&mut nid, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+}
+
+/// Saves, removes the tray icon (or it lingers until hovered) and ends the process.
+pub fn quit(shared: &Shared) -> ! {
+    shared.lock().save_if_changed();
+    let hwnd = HWND_TRAY.load(Ordering::Relaxed) as HWND;
+    if !hwnd.is_null() {
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd)) };
+    }
+    std::process::exit(0)
+}
+
+fn show_menu(hwnd: HWND, shared: &Shared) {
+    let (visible, names, active) = {
+        let st = shared.lock();
+        let names: Vec<String> = st.cfg.profiles.iter().take(MAX_MENU_PROFILES).map(|p| p.name.clone()).collect();
+        (st.visible, names, st.cfg.active)
+    };
+    unsafe {
+        let menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, ID_OPEN, wide(t("Open settings", "Einstellungen öffnen")).as_ptr());
+        SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let checked = if visible { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, MF_STRING | checked, ID_TOGGLE, wide(t("Show crosshair", "Crosshair anzeigen")).as_ptr());
+        let profiles = CreatePopupMenu();
+        for (i, name) in names.iter().enumerate() {
+            let flag = if i == active { MF_CHECKED } else { MF_UNCHECKED };
+            // A single & would underline the next letter.
+            AppendMenuW(profiles, MF_STRING | flag, ID_PROFILE + i, wide(&name.replace('&', "&&")).as_ptr());
+        }
+        AppendMenuW(menu, MF_POPUP, profiles as usize, wide(t("Profile", "Profil")).as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, ID_QUIT, wide(t("Quit", "Beenden")).as_ptr());
+
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        // Without this the menu does not close when clicking elsewhere.
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, null()) as usize;
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+
+        match cmd {
+            ID_OPEN => shared.show_settings(),
+            ID_TOGGLE => shared.lock().visible = !visible,
+            ID_QUIT => quit(shared),
+            c if c >= ID_PROFILE && c - ID_PROFILE < names.len() => {
+                let mut st = shared.lock();
+                st.cfg.active = c - ID_PROFILE;
+                st.mark_changed();
+            }
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(shared) = SHARED.get() {
+        if msg == WM_TRAY {
+            match lp as u32 & 0xFFFF {
+                WM_LBUTTONUP => shared.show_settings(),
+                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd, shared),
+                _ => {}
+            }
+            return 0;
+        }
+        if msg == TASKBAR_CREATED.load(Ordering::Relaxed) {
+            add_icon(hwnd);
+            return 0;
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
