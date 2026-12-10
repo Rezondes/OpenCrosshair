@@ -404,9 +404,7 @@ impl App {
                 };
                 lens_title(ui, ic, title, color);
                 lens_editor(ui, id, lens, zoom);
-                let mut key = lens.key;
-                egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), bind, &mut key));
-                lens.key = key;
+                egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key));
             });
         });
     }
