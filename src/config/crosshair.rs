@@ -39,8 +39,8 @@ pub struct Lines {
 }
 
 impl Lines {
-    /// Whether any line is drawn. The renderer, the shared centre and the editor's
-    /// parity hint all go by this.
+    /// Whether any line is drawn, as the renderer and the shared centre see it on the
+    /// drawn copy ([`DrawnLines::visible`]). The editor's parity hint goes by this.
     pub fn visible(&self) -> bool {
         self.enabled && self.length.get() > 0
     }
@@ -362,8 +362,7 @@ impl Crosshair {
     }
 
     /// Pixels one frame draws: the whole texture, and each shown layer's own pixmap in
-    /// its largest pose. Measured on the scaled crosshair, so it gives the same before
-    /// and after [`Crosshair::scaled`].
+    /// its largest pose, measured on the drawn copy ([`Crosshair::scaled`]).
     pub fn frame_pixels(&self) -> u64 {
         let c = self.scaled();
         let square = |ext: u32| (2 * ext as u64 + 1).pow(2);
