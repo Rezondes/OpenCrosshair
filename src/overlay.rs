@@ -13,7 +13,7 @@ use crate::config::{self, Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State};
 use crate::render::{self, Pipeline};
-use crate::sonar::{Arcs, Listener};
+use crate::sonar::{self, Arcs, Listener};
 use crate::{system, tray};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -136,6 +136,10 @@ pub fn run(shared: Arc<Shared>) {
     let mut listener: Option<Listener> = None;
     let mut arcs = Arcs::default();
     let mut arcs_drawn = None;
+    // A direction test asked for in the settings window, and when it started.
+    let mut sonar_test: Option<(Instant, sonar::Test)> = None;
+    // What the settings window last got for its sonar preview, and when.
+    let mut sonar_fed: Option<(([f32; 8], f32), Instant)> = None;
     tray::create(shared.clone());
     let mut capture = Capture::new();
     let mut keys = Keys::new();
@@ -211,7 +215,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, zoom_on, invert_on, filter_on, motion_on, lens_preview, open_settings, switched) = {
+        let (visible, zoom_on, invert_on, filter_on, motion_on, lens_preview, sonar_watch, open_settings, switched) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -222,7 +226,10 @@ pub fn run(shared: Arc<Shared>) {
                 changed = Some(st.cfg.clone());
             }
             let switched = std::mem::take(&mut st.profile_switched);
-            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.motion_on, st.lens_preview && settings_shown, open, switched)
+            if std::mem::take(&mut st.sonar_test) {
+                sonar_test = Some((Instant::now(), sonar::Test::default()));
+            }
+            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.motion_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched)
         };
         let mut monitor_moved = false;
         if let Some(new) = changed {
@@ -370,10 +377,28 @@ pub fn run(shared: Arc<Shared>) {
             l.events.try_iter().for_each(|e| arcs.hit(e));
         }
         arcs.tick(dt);
+        let testing = sonar_test.as_mut().is_some_and(|(at, test)| test.run(at.elapsed().as_secs_f32(), &mut arcs));
+        if !testing {
+            sonar_test = None;
+        }
         let alphas = arcs.alphas();
+        // The settings window's preview: at most about 30 times a second, only on a change.
+        let fed = (alphas, listener.as_ref().map_or(0.0, |l| (l.level() * 20.0).round() / 20.0));
+        if !sonar_watch {
+            sonar_fed = None;
+        } else if sonar_fed.is_none_or(|(last, at)| last != fed && at.elapsed() >= Duration::from_millis(33)) {
+            sonar_fed = Some((fed, Instant::now()));
+            let mut st = shared.lock();
+            (st.sonar_arcs, st.sonar_level) = fed;
+            drop(st);
+            if let Some(ctx) = shared.egui.get() {
+                ctx.request_repaint();
+            }
+        }
         let c = cfg.crosshair();
         let around = (center.0 + c.offset_x, center.1 + c.offset_y);
-        if sonar_shown && allowed && alphas.iter().any(|&a| a > 0.0) {
+        // A test shows even while the crosshair is hidden.
+        if ((sonar_shown && allowed) || testing) && alphas.iter().any(|&a| a > 0.0) {
             if arcs_drawn != Some((alphas, seen_rev, around)) {
                 sonar_win.present(&render::sonar(&alphas, &cfg.sonar), around);
                 // Over a lens that came on meanwhile.

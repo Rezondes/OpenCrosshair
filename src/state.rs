@@ -25,6 +25,13 @@ pub struct State {
     pub lens_preview: bool,
     /// A hotkey, the tray or a game switched profiles; the overlay shows the name.
     pub profile_switched: bool,
+    /// The settings window shows the general page: the overlay copies the sonar arcs and
+    /// the sound level below for its preview. Display only, never part of the config.
+    pub sonar_preview: bool,
+    pub sonar_arcs: [f32; 8],
+    pub sonar_level: f32,
+    /// The settings window asks for a sonar direction test.
+    pub sonar_test: bool,
 }
 
 impl State {
@@ -85,7 +92,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, motion_on: false, binding: false, typing: false, lens_preview: false, profile_switched: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, motion_on: false, binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 

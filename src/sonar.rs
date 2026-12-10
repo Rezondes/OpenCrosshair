@@ -1,5 +1,5 @@
 //! Sonar: which way loud sounds come from, guessed from the channel levels of what
-//! the PC plays. `Detector` and `Arcs` are pure; `Listener` feeds the detector from a
+//! the PC plays. `Detector`, `Arcs` and `Test` are pure; `Listener` feeds the detector from a
 //! WASAPI capture of the chosen device (loopback for an output) on its own thread, and only
 //! while it lives. Nothing is stored or sent anywhere.
 
@@ -167,37 +167,71 @@ impl Arcs {
     }
 }
 
+/// A direction test lights one arc after the other this far apart, in seconds.
+const TEST_STEP: f32 = 0.3;
+
+/// Lights each arc once in turn, clockwise from ahead, so the user sees where and how
+/// the arcs show. Holds how many are lit.
+#[derive(Default)]
+pub struct Test(usize);
+
+impl Test {
+    /// Lights the arcs due `t` seconds after the test started; false once the last has faded.
+    pub fn run(&mut self, t: f32, arcs: &mut Arcs) -> bool {
+        while self.0 < 8 && self.0 as f32 * TEST_STEP <= t {
+            arcs.hit(Event { angle: self.0 as f32 * 45.0, strength: 1.0 });
+            self.0 += 1;
+        }
+        t < 7.0 * TEST_STEP + FADE
+    }
+}
+
+/// Level meter reading of a sample peak: -60 dBFS or quieter is empty, 0 dBFS full.
+fn meter(peak: f32) -> f32 {
+    if peak <= 0.0 { 0.0 } else { (1.0 + 20.0 * peak.log10() / 60.0).clamp(0.0, 1.0) }
+}
+
 /// Listens to an output device on its own thread while this lives.
 pub struct Listener {
     /// As in `config::Sonar::device`; empty follows the Windows default.
     pub device: String,
     /// Percent. The thread holds only a weak reference: dropping this stops it.
     sensitivity: Arc<AtomicU32>,
+    /// What arrives from the device, as `meter` reads it, in f32 bits; it falls from full
+    /// to empty within a second, so a short sound stays readable.
+    level: Arc<AtomicU32>,
     pub events: Receiver<Event>,
 }
 
 impl Listener {
     pub fn start(sensitivity: u32, device: String) -> Self {
         let sensitivity = Arc::new(AtomicU32::new(sensitivity));
+        let level = Arc::new(AtomicU32::new(0));
         let (tx, events) = channel();
         let alive = Arc::downgrade(&sensitivity);
-        let want = device.clone();
-        std::thread::spawn(move || listen(alive, tx, &want));
-        Self { device, sensitivity, events }
+        let (want, meter) = (device.clone(), level.clone());
+        std::thread::spawn(move || listen(alive, tx, &want, &meter));
+        Self { device, sensitivity, level, events }
     }
 
     pub fn set_sensitivity(&self, percent: u32) {
         self.sensitivity.store(percent, Ordering::Relaxed);
     }
+
+    /// Loudness of what arrives from the device now, 0..=1; 0 also without a device.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
 }
 
 /// Runs until the `Listener` is dropped. No device, a failed capture or a lost device
 /// is logged and tried again a little later.
-fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>, want: &str) {
+fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>, want: &str, level: &AtomicU32) {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     while alive.strong_count() > 0 {
-        if let Err(e) = capture(&alive, &tx, want) {
+        if let Err(e) = capture(&alive, &tx, want, level) {
+            level.store(0, Ordering::Relaxed); // nothing arrives meanwhile
             eprintln!("sonar: {e}");
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -268,8 +302,8 @@ unsafe fn open_device(devices: &windows::Win32::Media::Audio::IMMDeviceEnumerato
 
 /// Capture of the device `want` (see [`open_device`]; loopback for an output) into a detector,
 /// until the `Listener` is gone or, when following the default, another device becomes
-/// the default (then Ok, to reopen on that one).
-fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str) -> windows::core::Result<()> {
+/// the default (then Ok, to reopen on that one). Keeps `level` up to date (see `Listener::level`).
+fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str, level: &AtomicU32) -> windows::core::Result<()> {
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
@@ -318,11 +352,13 @@ fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str) -> windows::
         let mut detector = Detector::new(channels, mask, rate);
         let mut zeros = Vec::new();
         let mut checked = Instant::now();
+        let (mut shown, mut metered) = (0.0f32, Instant::now());
         client.Start()?;
         let result = (|| -> windows::core::Result<()> {
             loop {
                 let Some(sensitivity) = alive.upgrade() else { return Ok(()) };
                 let sensitivity = sensitivity.load(Ordering::Relaxed) as f32 / 100.0;
+                let mut peak = 0.0f32;
                 // Nothing arrives while nothing plays.
                 while packets.GetNextPacketSize()? > 0 {
                     let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -334,11 +370,15 @@ fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str) -> windows::
                     } else {
                         std::slice::from_raw_parts(data as *const f32, n)
                     };
+                    peak = samples.iter().fold(peak, |m, v| m.max(v.abs()));
                     detector.feed(samples, sensitivity, |e| {
                         let _ = tx.send(e);
                     });
                     packets.ReleaseBuffer(frames)?;
                 }
+                shown = meter(peak).max(shown - metered.elapsed().as_secs_f32());
+                metered = Instant::now();
+                level.store(shown.to_bits(), Ordering::Relaxed);
                 if want.is_empty() && checked.elapsed() > Duration::from_secs(2) {
                     checked = Instant::now();
                     if id(&devices.GetDefaultAudioEndpoint(eRender, eConsole)?)? != device_id {
@@ -446,6 +486,26 @@ mod tests {
         assert_eq!(arcs.alphas(), [0.0; 8], "gone after 0.8 s");
     }
 
+    #[test]
+    fn a_test_lights_each_arc_in_turn_then_ends() {
+        let (mut test, mut arcs) = (Test::default(), Arcs::default());
+        assert!(test.run(0.0, &mut arcs));
+        assert_eq!(arcs.alphas(), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "ahead first, at full strength");
+        arcs.tick(0.65);
+        assert!(test.run(0.65, &mut arcs));
+        let a = arcs.alphas();
+        assert!(a[0] > 0.0 && a[0] < 0.5 && a[1] == 1.0 && a[2] == 1.0 && a[3] == 0.0, "then clockwise, 0.3 s apart: {a:?}");
+        assert!(test.run(2.2, &mut arcs));
+        assert_eq!(arcs.alphas()[7], 1.0, "the last one, ahead left");
+        assert!(!test.run(2.95, &mut arcs), "over once it has faded");
+    }
+
+    #[test]
+    fn the_meter_reads_60_db() {
+        assert_eq!((meter(0.0), meter(0.0005), meter(1.0), meter(2.0)), (0.0, 0.0, 1.0, 1.0), "-66 dBFS is empty, clipping full");
+        assert!((meter(0.0316) - 0.5).abs() < 0.01, "-30 dBFS is half");
+    }
+
     /// Opens loopback on this machine's default output for about a second. Nothing may
     /// play meanwhile, so it checks only that capture opens, runs and stops cleanly.
     #[test]
@@ -457,7 +517,7 @@ mod tests {
         let t = std::thread::spawn(move || {
             use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
-            let r = capture(&weak, &tx, "");
+            let r = capture(&weak, &tx, "", &AtomicU32::new(0));
             unsafe { CoUninitialize() };
             r
         });
@@ -482,7 +542,7 @@ mod tests {
         let t = std::thread::spawn(move || {
             use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
-            let r = capture(&weak, &tx, &want);
+            let r = capture(&weak, &tx, &want, &AtomicU32::new(0));
             unsafe { CoUninitialize() };
             r
         });

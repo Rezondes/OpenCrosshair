@@ -58,6 +58,8 @@ pub struct App {
     /// `anim_since` while playing.
     anim_at: u64,
     anim_since: Option<Instant>,
+    /// The sonar preview texture and the arcs and settings it shows.
+    sonar_preview: Option<(([f32; 8], crate::config::Sonar), TextureHandle)>,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
     history: history::History,
@@ -93,6 +95,7 @@ impl App {
             keyframe: 0,
             anim_at: 0,
             anim_since: Some(Instant::now()),
+            sonar_preview: None,
             start_hidden,
             history: history::History::new(cfg.clone()),
             seen: cfg,
@@ -274,6 +277,7 @@ impl eframe::App for App {
         st.binding = self.binding.is_some();
         st.typing = ctx.egui_wants_keyboard_input();
         st.lens_preview = self.tab == Tab::Lenses;
+        st.sonar_preview = self.tab == Tab::General;
         if cfg.language != before.language {
             i18n::set(cfg.language);
         }

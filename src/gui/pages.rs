@@ -1,12 +1,12 @@
 //! The other pages: lenses (zoom, inversion, filter, motion), hotkeys, share, general (with the sonar).
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing, Sonar};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
 use crate::{render, system};
-use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, pos2, vec2};
 
 impl App {
     fn key_button(&mut self, ui: &mut Ui, label: &str, target: Bind, key: &mut Hotkey) {
@@ -334,6 +334,30 @@ impl App {
                     ui.end_row();
                     color(ui, t("Color", "Farbe"), &mut s.color);
                 });
+                ui.add_space(theme::SP_2);
+                let (arcs, level) = {
+                    let st = self.shared.lock();
+                    (st.sonar_arcs, st.sonar_level)
+                };
+                ui.horizontal_top(|ui| {
+                    self.sonar_preview(ui, &arcs, s);
+                    ui.add_space(theme::SP_3);
+                    ui.vertical(|ui| {
+                        ui.label(t("Sound level", "Pegel"));
+                        ui.add(egui::ProgressBar::new(level).desired_width(200.0));
+                        hint(ui, t(
+                            "Moves with any sound from the source. If it stays empty while the game plays, pick another source. Sounds from the middle and steady sounds light no arc.",
+                            "Bewegt sich bei jedem Ton der Quelle. Bleibt er leer, während das Spiel läuft, wähle eine andere Quelle. Töne aus der Mitte und gleichbleibende Töne lassen keinen Bogen leuchten.",
+                        ));
+                        ui.add_space(theme::SP_1);
+                        if theme::icon_button(ui, icon::PLAY, t("Test", "Testen")).on_hover_text(t(
+                            "Lights each direction once on the screen, clockwise from ahead.",
+                            "Lässt jede Richtung einmal auf dem Bildschirm aufleuchten, im Uhrzeigersinn ab vorne.",
+                        )).clicked() {
+                            self.shared.lock().sonar_test = true;
+                        }
+                    });
+                });
             }
         });
         ui.add_space(theme::SP_4);
@@ -346,6 +370,33 @@ impl App {
                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
             }
         });
+    }
+}
+
+impl App {
+    /// The arcs `alphas` as `render::sonar` draws them on the screen, shrunk to fit the box
+    /// (never enlarged), around a small cross for the crosshair. Unlit arcs show faintly, so
+    /// the eight places are clear.
+    fn sonar_preview(&mut self, ui: &mut Ui, alphas: &[f32; 8], s: &Sonar) {
+        const SIDE: f32 = 160.0;
+        let ppp = ui.ctx().pixels_per_point();
+        let k = ((SIDE * ppp / 2.0 - 3.0) / (s.radius + s.size + 2) as f32).min(1.0);
+        let shown = Sonar { radius: (s.radius as f32 * k).round() as u32, size: ((s.size as f32 * k).round() as u32).max(1), ..s.clone() };
+        let key = (alphas.map(|a| a.max(0.15)), shown);
+        if self.sonar_preview.as_ref().is_none_or(|(k, _)| *k != key) {
+            let pm = render::sonar(&key.0, &key.1);
+            let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+            self.sonar_preview = Some((key, ui.ctx().load_texture("sonar_preview", img, TextureOptions::LINEAR)));
+        }
+        let tex = &self.sonar_preview.as_ref().unwrap().1;
+        let (rect, _) = ui.allocate_exact_size(vec2(SIDE, SIDE), Sense::hover());
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, theme::R_CONTROL, theme::PREVIEW_BGS[0]);
+        let size = vec2(tex.resolution()[0] as f32, tex.resolution()[1] as f32) / ppp;
+        painter.image(tex.id(), Rect::from_center_size(rect.center(), size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let (c, cross) = (rect.center(), egui::Stroke::new(1.5, theme::TEXT));
+        painter.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], cross);
+        painter.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], cross);
     }
 }
 

@@ -29,7 +29,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - The screen is filtered first, then inverted, then marked where it moved, then zoomed, so the zoom magnifies the other three
 - The lenses run on the GPU (Desktop Duplication, a Direct3D 11 shader, DirectComposition); where that is unavailable they fall back to the CPU
 - While the "Lenses" tab is open, every lens shape is outlined on the screen
-- Sonar (off by default, General page): arcs around the crosshair light up toward sudden loud sounds such as steps and shots and fade out within about a second, brighter for louder sounds; the sound source to listen to (the Windows default output unless set; any output, or an input such as the game mix of a mixer like Wave Link), sensitivity, distance from the center, thickness and color are settable. With a 5.1 or 7.1 output it tells front from back, with stereo only left from right. On stereo, sounds from the middle (your own steps and shots, most music) show nothing; on 5.1 or 7.1 they light the arc ahead
+- Sonar (off by default, General page): arcs around the crosshair light up toward sudden loud sounds such as steps and shots and fade out within about a second, brighter for louder sounds; the sound source to listen to (the Windows default output unless set; any output, or an input such as the game mix of a mixer like Wave Link), sensitivity, distance from the center, thickness and color are settable. With a 5.1 or 7.1 output it tells front from back, with stereo only left from right. On stereo, sounds from the middle (your own steps and shots, most music) show nothing; on 5.1 or 7.1 they light the arc ahead. While it is on, its card shows a live preview of the arcs as they light up (scaled down to fit, the unlit ones faint), a level meter of what arrives from the sound source, so silence and sounds that light no arc can be told apart, and a "Test" button that lights each direction once on the screen, clockwise from ahead, 0.3 s apart (also while the crosshair is hidden). The preview and the meter update only while the settings window shows the General page
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)
 - Start with Windows (starts hidden in the tray)
@@ -101,7 +101,7 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
 | `src/cs_code.rs` | Counter-Strike crosshair code decoder and its mapping onto a crosshair |
 | `src/render.rs` | Crosshair, image, sonar arc and CPU lens rendering (tiny-skia), lens shapes and sizes |
-| `src/sonar.rs` | Sonar: loud sound direction from the channel levels, arc fading, WASAPI loopback capture thread |
+| `src/sonar.rs` | Sonar: loud sound direction from the channel levels, arc fading, direction test, level meter, WASAPI loopback capture thread |
 | `src/state.rs` | State shared by overlay, settings window and tray (config, runtime flags) |
 | `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, sonar arcs, autosave |
 | `src/overlay/win.rs` | Win32 and GDI plumbing: layered windows, bitmaps, CPU-path screen capture |
