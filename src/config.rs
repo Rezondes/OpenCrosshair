@@ -1251,6 +1251,9 @@ pub struct Config {
     pub only_in_games: bool,
     /// Show the profile name for a moment when a hotkey, the tray or a game switches profiles.
     pub profile_toast: bool,
+    /// Where to go once no game from a profile is in front any more, after a game switched
+    /// profiles: `None` back to the profile before the game, else this profile.
+    pub after_game: Option<usize>,
     pub sonar: Sonar,
     /// Monitor device name (`\\.\DISPLAY2`); empty = primary.
     pub monitor: String,
@@ -1276,6 +1279,7 @@ impl Default for Config {
             hide_from_capture: false,
             only_in_games: false,
             profile_toast: true,
+            after_game: None,
             sonar: Sonar::default(),
             monitor: String::new(),
             language: Language::System,
@@ -1545,6 +1549,7 @@ impl Config {
         }
         self.profiles.iter_mut().for_each(Crosshair::sanitize);
         self.active = self.active.min(self.profiles.len() - 1);
+        self.after_game = self.after_game.filter(|&i| i < self.profiles.len());
         self.zoom.sanitize();
         self.invert.sanitize();
         self.filter.sanitize();
@@ -1601,8 +1606,18 @@ impl Config {
         self.active = self.profiles.len() - 1;
     }
 
+    /// Inserts `c` at `i` and makes it the active profile. `after_game` keeps its profile.
+    pub fn insert_profile(&mut self, i: usize, c: Crosshair) {
+        self.profiles.insert(i, c);
+        self.active = i;
+        if let Some(a) = &mut self.after_game && *a >= i {
+            *a += 1;
+        }
+    }
+
     /// Removes profile `i` (never the last one) and keeps the same profile active,
-    /// or its neighbour when `i` was the active one.
+    /// or its neighbour when `i` was the active one. `after_game` keeps its profile,
+    /// or goes back to "previous" when that one is removed.
     pub fn remove_profile(&mut self, i: usize) {
         if self.profiles.len() <= 1 || i >= self.profiles.len() {
             return;
@@ -1612,6 +1627,11 @@ impl Config {
             self.active -= 1;
         }
         self.active = self.active.min(self.profiles.len() - 1);
+        self.after_game = match self.after_game {
+            Some(a) if a == i => None,
+            Some(a) if a > i => Some(a - 1),
+            a => a,
+        };
     }
 
     pub fn crosshair(&self) -> &Crosshair {
@@ -1810,6 +1830,24 @@ mod tests {
         assert_eq!(cfg.crosshair().name, "B");
         cfg.remove_profile(0);
         assert_eq!(cfg.profiles.len(), 1, "the last profile stays");
+    }
+
+    #[test]
+    fn the_profile_after_a_game_follows_inserts_and_removals() {
+        let mut cfg = Config::default();
+        for n in ["B", "C"] {
+            cfg.add_profile(Crosshair { name: n.into(), ..Crosshair::default() });
+        }
+        cfg.after_game = Some(1); // "B"
+        cfg.insert_profile(1, Crosshair { name: "A2".into(), ..Crosshair::default() });
+        assert_eq!((cfg.after_game, cfg.crosshair().name.as_str()), (Some(2), "A2"));
+        cfg.remove_profile(0);
+        assert_eq!(cfg.after_game, Some(1), "still B");
+        cfg.remove_profile(1);
+        assert_eq!(cfg.after_game, None, "B gone: back to the previous profile");
+        cfg.after_game = Some(7);
+        cfg.sanitize();
+        assert_eq!(cfg.after_game, None, "out of range");
     }
 
     #[test]

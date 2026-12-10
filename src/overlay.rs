@@ -126,13 +126,51 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     fired(&h.open_settings)
 }
 
-/// Switches to the profile bound to a game when that game comes to the front.
-/// Returns whether the foreground program is any bound game.
-fn follow_game(st: &mut State, exe: Option<&str>, changed: bool) -> bool {
-    let Some(exe) = exe else { return false };
-    let hit = st.cfg.profiles.iter().position(|p| !p.game.is_empty() && p.game.eq_ignore_ascii_case(exe));
-    // Only on a focus change, so a manual profile switch in-game sticks.
-    if changed && let Some(i) = hit && i != st.cfg.active {
+/// Game profiles and the way back (`Config::after_game`). A game coming to the front
+/// switches to its profile and remembers the one before. Once no bound game is in front,
+/// it switches back to that one, or to the chosen profile. A switch by hand while the
+/// game's profile is on (hotkey, tray, settings window) cancels the way back: that choice
+/// stays. While a window of this program is in front (settings, its file dialogs, the tray
+/// menu) or the program in front is unknown, the way back waits, so editing the game's
+/// profile keeps it.
+#[derive(Default)]
+struct GameReturn {
+    /// The profile the game switched to, and the one active before the game.
+    pending: Option<(usize, usize)>,
+}
+
+impl GameReturn {
+    /// The profile to switch to now, if any. `hit`: the profile bound to the program in
+    /// front, `None` for any other; `changed`: another program came to the front; `wait`:
+    /// a window of this program or an unknown one is in front.
+    fn step(&mut self, active: usize, hit: Option<usize>, changed: bool, wait: bool, after: Option<usize>) -> Option<usize> {
+        if self.pending.is_some_and(|(game, _)| game != active) {
+            self.pending = None;
+        }
+        match hit {
+            // Only on a focus change, so a manual profile switch in-game sticks.
+            Some(i) if changed => {
+                // From one game straight to another, the way back stays the first.
+                let back = self.pending.map_or(active, |(_, b)| b);
+                self.pending = Some((i, back));
+                (i != active).then_some(i)
+            }
+            Some(_) => None,
+            None if wait => None,
+            None => {
+                let (_, back) = self.pending.take()?;
+                Some(after.unwrap_or(back)).filter(|&to| to != active)
+            }
+        }
+    }
+}
+
+/// Follows the program in front (see [`GameReturn`]). Returns whether it is a bound game.
+fn follow_game(st: &mut State, back: &mut GameReturn, exe: Option<&str>, changed: bool, ours: bool) -> bool {
+    let hit = exe.and_then(|exe| st.cfg.profiles.iter().position(|p| !p.game.is_empty() && p.game.eq_ignore_ascii_case(exe)));
+    let to = back.step(st.cfg.active, hit, changed, ours || exe.is_none(), st.cfg.after_game);
+    // A profile deleted meanwhile is skipped.
+    if let Some(i) = to.filter(|&i| i < st.cfg.profiles.len()) {
         st.switch_profile(i);
     }
     hit.is_some()
@@ -206,6 +244,8 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_housekeeping: Option<Instant> = None;
     let mut last_game_check: Option<Instant> = None;
     let mut fg_exe: Option<String> = None;
+    let mut fg_ours = false;
+    let mut game_return = GameReturn::default();
     let mut in_game = false;
     let mut preview_drawn: Option<(u64, (i32, i32))> = None;
     // Lens opacity, and the lenses last on, which keep showing while they fade out.
@@ -236,6 +276,7 @@ pub fn run(shared: Arc<Shared>) {
         if game_check {
             last_game_check = Some(Instant::now());
             let exe = system::foreground_exe();
+            fg_ours = system::foreground_is_ours();
             exe_changed = exe != fg_exe;
             fg_exe = exe;
         }
@@ -246,7 +287,7 @@ pub fn run(shared: Arc<Shared>) {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
-                in_game = follow_game(&mut st, fg_exe.as_deref(), exe_changed);
+                in_game = follow_game(&mut st, &mut game_return, fg_exe.as_deref(), exe_changed, fg_ours);
             }
             st.waiting = st.cfg.only_in_games && !in_game;
             // Recomposed only when the name, the hotkey or why it is hidden may have changed.
@@ -692,13 +733,38 @@ mod tests {
         cfg.profiles.push(Crosshair { name: "CS".into(), game: "cs2.exe".into(), ..Crosshair::default() });
         let shared = Shared::new(cfg);
         let mut st = shared.lock();
-        assert!(follow_game(&mut st, Some("CS2.EXE"), true), "case-insensitive match");
+        let mut back = GameReturn::default();
+        assert!(follow_game(&mut st, &mut back, Some("CS2.EXE"), true, false), "case-insensitive match");
         assert_eq!(st.cfg.active, 1);
         assert!(st.profile_switched, "the overlay shows the name");
         st.cfg.active = 0; // manual switch while the game stays in front
-        assert!(follow_game(&mut st, Some("cs2.exe"), false));
+        assert!(follow_game(&mut st, &mut back, Some("cs2.exe"), false, false));
         assert_eq!(st.cfg.active, 0, "no focus change, no override");
-        assert!(!follow_game(&mut st, Some("explorer.exe"), true));
-        assert!(!follow_game(&mut st, None, true));
+        assert!(!follow_game(&mut st, &mut back, Some("explorer.exe"), true, false));
+        assert_eq!(st.cfg.active, 0, "the manual switch cancelled the way back");
+        assert!(!follow_game(&mut st, &mut back, None, true, false));
+    }
+
+    #[test]
+    fn leaving_a_game_goes_back_unless_switched_by_hand() {
+        let mut r = GameReturn::default();
+        // Profile 2 on, game of profile 0 comes to the front.
+        assert_eq!(r.step(2, Some(0), true, false, None), Some(0));
+        assert_eq!(r.step(0, Some(0), false, false, None), None, "stays while in front");
+        assert_eq!(r.step(0, None, true, true, None), None, "settings window in front: waits");
+        assert_eq!(r.step(0, Some(0), true, false, None), None, "back in the game");
+        assert_eq!(r.step(0, Some(1), true, false, None), Some(1), "straight to another game");
+        assert_eq!(r.step(1, None, true, false, None), Some(2), "back to the profile before the first game");
+        assert_eq!(r.step(2, None, false, false, None), None, "only once");
+        // A chosen profile instead of the previous one.
+        r.step(2, Some(0), true, false, Some(3));
+        assert_eq!(r.step(0, None, true, false, Some(3)), Some(3));
+        // A switch by hand (here in the settings window) while the game is on cancels it.
+        r.step(2, Some(0), true, false, None);
+        assert_eq!(r.step(1, None, true, true, None), None);
+        assert_eq!(r.step(1, None, true, false, None), None, "the hand-picked profile stays");
+        // The game's profile already on: nothing to switch either way.
+        assert_eq!(r.step(0, Some(0), true, false, None), None);
+        assert_eq!(r.step(0, None, true, false, None), None);
     }
 }

@@ -382,6 +382,22 @@ impl App {
                 ui.checkbox(&mut cfg.hide_from_capture, t("Hide crosshair from recordings and screenshots (OBS, Game Bar)", "Crosshair in Aufnahmen und Screenshots ausblenden (OBS, Game Bar)"));
             });
             ui.end_row();
+
+            row_label(ui, icon::GAME, t("After a game", "Nach einem Spiel"));
+            let tip = t(
+                "When a game switched profiles and no game from a profile is in front any more, the crosshair goes back to this profile. While this window is in front it waits. Switching profiles by hand while the game is in front keeps that choice instead.",
+                "Hat ein Spiel das Profil gewechselt und ist kein Spiel aus einem Profil mehr im Vordergrund, wechselt das Crosshair zu diesem Profil zurück. Solange dieses Fenster im Vordergrund ist, wartet es. Wer im Spiel von Hand das Profil wechselt, behält diese Wahl.",
+            );
+            let previous = t("previous profile", "vorheriges Profil");
+            let profiles = &cfg.profiles;
+            let shown = cfg.after_game.and_then(|i| profiles.get(i)).map_or(previous, |p| p.name.as_str());
+            egui::ComboBox::from_id_salt("after_game").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut cfg.after_game, None, previous);
+                for (i, p) in profiles.iter().enumerate() {
+                    ui.selectable_value(&mut cfg.after_game, Some(i), &p.name);
+                }
+            }).response.on_hover_text(tip);
+            ui.end_row();
         });
         });
         card_full(ui, |ui| {

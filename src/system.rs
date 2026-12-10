@@ -96,6 +96,14 @@ pub fn foreground_exe() -> Option<String> {
     }
 }
 
+/// Whether the foreground window belongs to this program (settings window, its file
+/// dialogs, the tray menu).
+pub fn foreground_is_ours() -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid != 0 && pid == unsafe { GetCurrentProcessId() }
+}
+
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "OpenCrosshair";
 
