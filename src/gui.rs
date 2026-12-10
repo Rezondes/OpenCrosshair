@@ -216,9 +216,11 @@ impl App {
             let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(rect, theme::R_CONTROL, bg);
             // Scope glass: faint centre guides through the true centre (a pixel corner).
+            // Texture side in pixels; odd, its middle pixel is the screen centre.
+            let side = tex.resolution()[0];
             // Whole steps keep every screen pixel a sharp block.
             let ppp = ui.ctx().pixels_per_point();
-            let zoom = ((box_side * ppp) / tex.resolution()[0] as f32).floor().clamp(1.0, PREVIEW_ZOOM_MAX);
+            let zoom = ((box_side * ppp) / side as f32).floor().clamp(1.0, PREVIEW_ZOOM_MAX);
             let px = zoom / ppp;
             let center = rect.center();
             if self.center_guides {
@@ -228,9 +230,9 @@ impl App {
                 painter.line_segment([egui::pos2(rect.left(), center.y), egui::pos2(rect.right(), center.y)], guide);
                 painter.line_segment([egui::pos2(center.x, rect.top()), egui::pos2(center.x, rect.bottom())], guide);
             }
-            // Texture middle pixel's corner sits on the box centre.
-            let size = tex.resolution()[0] as f32 * px;
-            let img_rect = Rect::from_min_size(center - vec2((tex.resolution()[0] / 2) as f32 * px, (tex.resolution()[0] / 2) as f32 * px), vec2(size, size));
+            // The middle pixel's top-left corner sits on the box centre.
+            let before_middle = (side / 2) as f32 * px;
+            let img_rect = Rect::from_min_size(center - vec2(before_middle, before_middle), vec2(side as f32 * px, side as f32 * px));
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             painter.image(tex.id(), img_rect, uv, Color32::WHITE);
             ui.add_space(theme::SP_1);
