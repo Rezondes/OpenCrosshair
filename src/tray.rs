@@ -127,8 +127,7 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
                 // Checked against the live list: the menu's snapshot may be stale.
                 let mut st = shared.lock();
                 if c - ID_PROFILE < st.cfg.profiles.len() {
-                    st.cfg.active = c - ID_PROFILE;
-                    st.mark_changed();
+                    st.switch_profile(c - ID_PROFILE);
                 }
             }
             _ => {}

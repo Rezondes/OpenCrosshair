@@ -230,6 +230,7 @@ impl App {
                 if cfg.only_in_games && cfg.profiles.iter().all(|p| p.game.is_empty()) {
                     ui.colored_label(theme::DANGER, t("No profile has a game yet (Crosshair tab, field \"Game\").", "Noch kein Profil hat ein Spiel (Tab Crosshair, Feld \"Spiel\")."));
                 }
+                ui.checkbox(&mut cfg.profile_toast, t("Show the profile name briefly when the profile changes by hotkey, tray or game", "Profilnamen kurz anzeigen, wenn das Profil per Hotkey, Tray oder Spiel wechselt"));
                 ui.checkbox(&mut cfg.hide_from_capture, t("Hide crosshair from recordings and screenshots (OBS, Game Bar)", "Crosshair in Aufnahmen und Screenshots ausblenden (OBS, Game Bar)"));
             });
             ui.end_row();

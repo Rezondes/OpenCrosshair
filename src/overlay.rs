@@ -19,14 +19,23 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 use gpu::GpuLens;
-use win::{Capture, LayeredWindow, pump_messages};
+use win::{Capture, LayeredWindow, TextPainter, pump_messages};
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
 
 /// Moves the lens opacity toward 1 (`on`) or 0, the whole way taking `ms` milliseconds.
 fn fade_toward(now: f32, on: bool, dt: f32, ms: u32) -> f32 {
     let step = if ms == 0 { 1.0 } else { dt * 1000.0 / ms as f32 };
     if on { (now + step).min(1.0) } else { (now - step).max(0.0) }
+}
+
+/// Opacity of the profile toast at `age`: full, then fading out; `None` once gone.
+fn toast_opacity(age: Duration) -> Option<f32> {
+    const HOLD: f32 = 0.7;
+    const FADE: f32 = 0.3;
+    let s = age.as_secs_f32();
+    (s < HOLD + FADE).then(|| ((HOLD + FADE - s) / FADE).min(1.0))
 }
 
 fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut bool, act: bool) {
@@ -59,12 +68,10 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     }
     let n = st.cfg.profiles.len();
     if fired(&h.next_profile) {
-        st.cfg.active = (st.cfg.active + 1) % n;
-        st.mark_changed();
+        st.switch_profile((st.cfg.active + 1) % n);
     }
     if fired(&h.prev_profile) {
-        st.cfg.active = (st.cfg.active + n - 1) % n;
-        st.mark_changed();
+        st.switch_profile((st.cfg.active + n - 1) % n);
     }
     lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
     lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
@@ -87,8 +94,7 @@ fn follow_game(st: &mut State, exe: Option<&str>, changed: bool) -> bool {
     let hit = st.cfg.profiles.iter().position(|p| !p.game.is_empty() && p.game.eq_ignore_ascii_case(exe));
     // Only on a focus change, so a manual profile switch in-game sticks.
     if changed && let Some(i) = hit && i != st.cfg.active {
-        st.cfg.active = i;
-        st.mark_changed();
+        st.switch_profile(i);
     }
     hit.is_some()
 }
@@ -97,6 +103,12 @@ pub fn run(shared: Arc<Shared>) {
     let mut cross_win = LayeredWindow::new("OpenCrosshair crosshair");
     let mut lens_win = LayeredWindow::new("OpenCrosshair lens");
     lens_win.exclude_from_capture(true);
+    // The profile name after a switch. Never captured, so the lenses never magnify it.
+    let mut toast_win = LayeredWindow::new("OpenCrosshair toast");
+    toast_win.exclude_from_capture(true);
+    let mut text = TextPainter::new();
+    let mut toast: Option<(Pixmap, Instant)> = None;
+    let mut toast_drawn: Option<f32> = None;
     tray::create(shared.clone());
     let mut capture = Capture::new();
     let mut keys = Keys::new();
@@ -153,7 +165,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, zoom_on, invert_on, filter_on, lens_preview, open_settings) = {
+        let (visible, zoom_on, invert_on, filter_on, lens_preview, open_settings, switched) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -163,7 +175,8 @@ pub fn run(shared: Arc<Shared>) {
                 seen_rev = st.revision;
                 changed = Some(st.cfg.clone());
             }
-            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.lens_preview && settings_shown, open)
+            let switched = std::mem::take(&mut st.profile_switched);
+            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.lens_preview && settings_shown, open, switched)
         };
         let mut monitor_moved = false;
         if let Some(new) = changed {
@@ -172,6 +185,12 @@ pub fn run(shared: Arc<Shared>) {
             inverted &= cfg.crosshair().adaptive_color;
             cross = render_cross(&cfg, inverted);
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
+            // A switch made in the settings window shows there already.
+            if switched && cfg.profile_toast && !cfg.crosshair().name.is_empty() {
+                let height = (22 * unsafe { GetDpiForSystem() } / 96) as i32;
+                toast = text.paint(&cfg.crosshair().name, height).map(|pm| (pm, Instant::now()));
+                toast_drawn = None;
+            }
         }
         // Debounced: a slider drag saves once it settles, not on every frame.
         shared.save_pending(Duration::from_millis(500));
@@ -192,6 +211,7 @@ pub fn run(shared: Arc<Shared>) {
             if let Some(g) = &gpu {
                 g.raise();
             }
+            toast_win.raise();
             cross_win.raise();
         }
 
@@ -223,6 +243,26 @@ pub fn run(shared: Arc<Shared>) {
         } else if drawn != Some((seen_rev, center)) {
             cross_win.present(&cross, center);
             drawn = Some((seen_rev, center));
+        }
+
+        // Redrawn only while it fades, hidden once gone.
+        match toast.as_ref().and_then(|(pm, at)| Some((pm, toast_opacity(at.elapsed())?))) {
+            Some((pm, a)) if toast_drawn != Some(a) => {
+                let mut faded = pm.clone();
+                faded.data_mut().iter_mut().for_each(|b| *b = (*b as f32 * a) as u8);
+                // Below the crosshair, clear of its widest part, but on the monitor.
+                let half = pm.height() as i32 / 2;
+                let below = (cfg.crosshair().extent() + 16 + half).min(max_half.1 - half);
+                toast_win.present(&faded, (center.0, center.1 + below));
+                // Over a lens that came on meanwhile.
+                toast_win.raise();
+                toast_drawn = Some(a);
+            }
+            Some(_) => {}
+            None => {
+                toast_win.hide();
+                toast = None;
+            }
         }
 
         // Screen capture sees layered windows, so the lens would magnify our own crosshair.
@@ -351,6 +391,15 @@ mod tests {
     }
 
     #[test]
+    fn toast_holds_then_fades_then_goes() {
+        let at = |ms| toast_opacity(Duration::from_millis(ms));
+        assert_eq!(at(0), Some(1.0));
+        assert_eq!(at(600), Some(1.0));
+        assert!(at(850).is_some_and(|a| (a - 0.5).abs() < 1e-3), "half way through the fade");
+        assert_eq!(at(1000), None);
+    }
+
+    #[test]
     fn game_profile_follows_focus_but_manual_switch_sticks() {
         let mut cfg = Config::default();
         cfg.profiles.push(Crosshair { name: "CS".into(), game: "cs2.exe".into(), ..Crosshair::default() });
@@ -358,6 +407,7 @@ mod tests {
         let mut st = shared.lock();
         assert!(follow_game(&mut st, Some("CS2.EXE"), true), "case-insensitive match");
         assert_eq!(st.cfg.active, 1);
+        assert!(st.profile_switched, "the overlay shows the name");
         st.cfg.active = 0; // manual switch while the game stays in front
         assert!(follow_game(&mut st, Some("cs2.exe"), false));
         assert_eq!(st.cfg.active, 0, "no focus change, no override");

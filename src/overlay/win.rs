@@ -159,6 +159,51 @@ impl Capture {
     }
 }
 
+/// Text for the overlay, drawn with GDI since tiny-skia has none.
+pub struct TextPainter {
+    dib: Dib,
+}
+
+impl TextPainter {
+    pub fn new() -> Self {
+        Self { dib: Dib::new() }
+    }
+
+    /// White `text`, `height` px tall, on a translucent dark plate, as a premultiplied
+    /// pixmap with odd sides. `None` when GDI is out of memory.
+    pub fn paint(&mut self, text: &str, height: i32) -> Option<Pixmap> {
+        let w: Vec<u16> = text.encode_utf16().collect();
+        let pad = height / 2;
+        let size = unsafe {
+            let font = CreateFontW(-height, 0, 0, 0, FW_SEMIBOLD as _, 0, 0, 0, DEFAULT_CHARSET as _, OUT_DEFAULT_PRECIS as _, CLIP_DEFAULT_PRECIS as _, ANTIALIASED_QUALITY as _, DEFAULT_PITCH as _, wide("Segoe UI").as_ptr());
+            let old = SelectObject(self.dib.mem, font);
+            let mut ext = SIZE { cx: 0, cy: 0 };
+            GetTextExtentPoint32W(self.dib.mem, w.as_ptr(), w.len() as i32, &mut ext);
+            let size = ((ext.cx + 2 * pad) | 1, (ext.cy + pad) | 1);
+            let ok = self.dib.ensure(size);
+            if ok {
+                self.dib.pixels().fill(0);
+                SetTextColor(self.dib.mem, 0x00FF_FFFF);
+                SetBkMode(self.dib.mem, TRANSPARENT as _);
+                TextOutW(self.dib.mem, pad, pad / 2, w.as_ptr(), w.len() as i32);
+                GdiFlush();
+            }
+            SelectObject(self.dib.mem, old);
+            DeleteObject(font);
+            ok.then_some(size)?
+        };
+        // Grayscale antialiasing: any channel is the text's coverage.
+        const PLATE: u32 = 150;
+        let mut pm = Pixmap::new(size.0 as u32, size.1 as u32)?;
+        for (d, s) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(self.dib.pixels().as_chunks::<4>().0) {
+            let cov = s[0].max(s[1]).max(s[2]);
+            let a = cov as u32 + PLATE * (255 - cov as u32) / 255;
+            *d = [cov, cov, cov, a as u8];
+        }
+        Some(pm)
+    }
+}
+
 pub fn pump_messages() {
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
@@ -176,6 +221,15 @@ mod tests {
     fn gdi_objects() -> u32 {
         use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources};
         unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) }
+    }
+
+    #[test]
+    fn text_comes_out_white_on_a_translucent_plate() {
+        let pm = TextPainter::new().paint("Profile", 20).unwrap();
+        assert!(pm.width() % 2 == 1 && pm.height() % 2 == 1, "odd sides");
+        let px: Vec<&[u8]> = pm.data().chunks(4).collect();
+        assert_eq!(px[0], [0, 0, 0, 150], "corner is the plate");
+        assert!(px.iter().any(|p| p[0] == 255 && p[3] == 255), "some text pixel is solid white");
     }
 
     #[test]

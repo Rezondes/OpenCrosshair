@@ -22,12 +22,21 @@ pub struct State {
     pub typing: bool,
     /// The settings window shows the lens tab: outline every lens on screen.
     pub lens_preview: bool,
+    /// A hotkey, the tray or a game switched profiles; the overlay shows the name.
+    pub profile_switched: bool,
 }
 
 impl State {
     pub fn mark_changed(&mut self) {
         self.revision += 1;
         self.changed_at = Some(Instant::now());
+    }
+
+    /// Makes profile `i` active from outside the settings window (hotkey, tray, game).
+    pub fn switch_profile(&mut self, i: usize) {
+        self.cfg.active = i;
+        self.profile_switched = true;
+        self.mark_changed();
     }
 
     /// Applies what the settings window changed during one frame. The window edits a
@@ -75,7 +84,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, binding: false, typing: false, lens_preview: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, binding: false, typing: false, lens_preview: false, profile_switched: false };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 

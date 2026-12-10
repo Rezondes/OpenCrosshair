@@ -539,6 +539,8 @@ pub struct Config {
     pub hide_from_capture: bool,
     /// Show the overlay only while a game assigned to a profile has focus.
     pub only_in_games: bool,
+    /// Show the profile name for a moment when a hotkey, the tray or a game switches profiles.
+    pub profile_toast: bool,
     /// Monitor device name (`\\.\DISPLAY2`); empty = primary.
     pub monitor: String,
     pub language: Language,
@@ -559,6 +561,7 @@ impl Default for Config {
             hotkeys: Hotkeys::default(),
             hide_from_capture: false,
             only_in_games: false,
+            profile_toast: true,
             monitor: String::new(),
             language: Language::System,
         }

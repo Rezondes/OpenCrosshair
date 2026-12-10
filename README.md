@@ -9,7 +9,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Hide while aiming (per profile): the crosshair disappears while the right mouse button is held; the lenses stay on
 - Custom image crosshairs: load a PNG (up to 256x256 px), scale it, combine it with the shapes
 - Templates: Classic, Small precise, Red dot, Cross + dot, T-shape, X, Circle dot, Sniper, Shotgun
-- Profiles: create, duplicate, delete, switch by hotkey or tray menu
+- Profiles: create, duplicate, delete, switch by hotkey or tray menu; a switch by hotkey, tray or game shows the profile name below the crosshair for about a second (can be turned off)
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
 - Three lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
