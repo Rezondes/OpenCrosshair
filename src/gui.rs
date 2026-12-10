@@ -974,14 +974,10 @@ impl eframe::App for App {
         st.binding = self.binding.is_some();
         st.typing = ctx.egui_wants_keyboard_input();
         st.lens_preview = self.tab == Tab::Lenses;
-        if cfg != before {
-            cfg.sanitize();
-            if cfg.language != before.language {
-                i18n::set(cfg.language);
-            }
-            st.cfg = cfg;
-            st.mark_changed();
+        if cfg.language != before.language {
+            i18n::set(cfg.language);
         }
+        st.apply_gui_edit(&before, cfg);
         drop(st);
         if self.binding.is_some() {
             ctx.request_repaint();
