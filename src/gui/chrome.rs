@@ -187,16 +187,8 @@ impl App {
     pub(super) fn broken_banner(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let Some((copy, error)) = &self.broken else { return };
         let (copy, error) = (copy.clone(), error.clone());
-        let (mut open, mut restore, mut close) = (false, false, false);
-        egui::Frame::new().fill(theme::RAISED).corner_radius(theme::R_CARD).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(theme::icon_text(icon::ERROR, 15.0).color(theme::WARNING));
-                ui.label(theme::section_title(t("The settings could not be read", "Die Einstellungen ließen sich nicht lesen")));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = theme::icon_only_button(ui, icon::CLOSE, t("Dismiss", "Ausblenden")).clicked();
-                });
-            });
+        let (mut open, mut restore) = (false, false);
+        let close = banner(ui, t("The settings could not be read", "Die Einstellungen ließen sich nicht lesen"), |ui| {
             let name = copy.file_name().unwrap_or_default().to_string_lossy();
             ui.label(format!(
                 "{} {name}.",
@@ -210,7 +202,6 @@ impl App {
                 open = theme::icon_button(ui, icon::FOLDER, t("Open folder", "Ordner öffnen")).clicked();
             });
         });
-        ui.add_space(theme::SP_2);
         if open {
             let _ = std::process::Command::new("explorer").arg("/select,").arg(&copy).spawn();
         }
@@ -225,6 +216,18 @@ impl App {
             }
         } else if close {
             self.broken = None;
+        }
+    }
+
+    /// Above the tabs once a program was found the overlay may fail over (see
+    /// `system::Trouble`), until closed. Told once per program, also in the tray.
+    pub(super) fn hint_banner(&mut self, ui: &mut Ui) {
+        let Some((exe, trouble)) = &self.hint else { return };
+        let advice = trouble.advice(exe);
+        if banner(ui, t("The crosshair may not work over a program", "Das Crosshair wirkt womöglich nicht über einem Programm"), |ui| {
+            ui.label(advice);
+        }) {
+            self.hint = None;
         }
     }
 
@@ -274,6 +277,25 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(500));
     }
+}
+
+/// A `RAISED` notice above the tabs: a `WARNING` icon, `title` and a close button, then
+/// `body`. True when closed.
+fn banner(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
+    let mut close = false;
+    egui::Frame::new().fill(theme::RAISED).corner_radius(theme::R_CARD).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(theme::icon_text(icon::ERROR, 15.0).color(theme::WARNING));
+            ui.label(theme::section_title(title));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = theme::icon_only_button(ui, icon::CLOSE, t("Dismiss", "Ausblenden")).clicked();
+            });
+        });
+        body(ui);
+    });
+    ui.add_space(theme::SP_2);
+    close
 }
 
 /// Whether profiles were added, removed or reordered from `was` to `now`. Editing one

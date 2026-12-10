@@ -71,6 +71,8 @@ pub struct App {
     /// The copy of a config that could not be read at startup, and why restoring it
     /// failed, if it did. Shown until dismissed or restored.
     broken: Option<(std::path::PathBuf, Option<String>)>,
+    /// A program the overlay may fail over, from `State::hint`, shown until closed.
+    hint: Option<(String, crate::system::Trouble)>,
     /// The monitor entry under the pointer this frame, device name and number (see
     /// `State::identify_monitor`).
     identify: Option<(String, usize)>,
@@ -119,6 +121,7 @@ impl App {
             broken: broken.map(|p| (p, None)),
             import_all: None,
             identify: None,
+            hint: None,
             start_hidden,
             history: history::History::new(cfg.clone()),
             seen: cfg,
@@ -312,6 +315,7 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: theme::SP_2 as i8, right: theme::SP_4 as i8, top: theme::SP_2 as i8, bottom: 0 }))
             .show(ui, |ui| {
                 self.broken_banner(ui, &mut cfg);
+                self.hint_banner(ui);
                 self.tab_bar(ui);
                 ui.add_space(theme::SP_3);
                 match self.tab {
@@ -343,6 +347,9 @@ impl eframe::App for App {
         st.typing = ctx.egui_wants_keyboard_input();
         st.lens_preview = self.tab == Tab::Lenses;
         st.identify_monitor = self.identify.take();
+        if let Some(h) = st.hint.take() {
+            self.hint = Some(h);
+        }
         st.sonar_preview = self.tab == Tab::General;
         if cfg.language != before.language {
             i18n::set(cfg.language);

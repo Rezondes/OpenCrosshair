@@ -66,7 +66,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 - Messages appear as a toast at the bottom right and leave after 4 s.
 - Clash notice: right after binding a key another action already uses, a `RAISED` note with `SHADOW_POPUP` takes the toast's place: a `WARNING` keyboard icon, "F8 also does: Zoom.", then "Keep both" (primary, the default), "Swap" (the others get the previous key) and "Clear other". "Swap" is disabled when the action had no key before. It does not block the window and goes once answered, once the key is no longer shared, after 12 s unanswered (keeping both), or once profiles are added, removed or moved.
 - Reset to default: a card whose settings have defaults ends its title row with an icon-only reset button (`RESET` icon, tooltip "Reset to default"), disabled while the card already shows them; on a lens card it sits left of the On / Off button. One helper (`reset_button`) draws it everywhere. A reset is a normal edit, so Ctrl+Z undoes it.
-- Broken config banner: after a start on the defaults because the config could not be read, a `RAISED` banner sits above the tabs until closed: a `WARNING` icon, a section title, the name of the copy kept, then "Restore" (primary) and "Open folder". A restore that fails again says why in `DANGER` inside the banner.
+- Banners: a `RAISED` notice above the tabs with a `WARNING` icon, a section title and a close button, staying until closed. After a start on the defaults because the config could not be read: the name of the copy kept, then "Restore" (primary) and "Open folder"; a restore that fails again says why in `DANGER` inside it. Once per program the overlay may fail over (exclusive fullscreen, run as administrator): the advice for that program.
 
 ## Motion
 

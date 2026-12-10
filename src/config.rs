@@ -1302,6 +1302,9 @@ pub struct Config {
     pub monitor: String,
     /// While a game bound to a profile is in front, the overlay goes to the game's monitor.
     pub follow_game_monitor: bool,
+    /// Programs already told why the overlay may fail over them (exclusive fullscreen,
+    /// run as administrator); each is told once. Lowercase exe names.
+    pub hinted_exes: Vec<String>,
     pub language: Language,
 }
 
@@ -1329,6 +1332,7 @@ impl Default for Config {
             sonar: Sonar::default(),
             monitor: String::new(),
             follow_game_monitor: false,
+            hinted_exes: Vec::new(),
             language: Language::System,
         }
     }
@@ -1619,6 +1623,8 @@ impl Config {
             clamp_key(self.hotkey_mut(b));
         }
         truncate_chars(&mut self.monitor, 64);
+        self.hinted_exes.truncate(MAX_HINTED);
+        self.hinted_exes.iter_mut().for_each(|e| truncate_chars(e, 260));
     }
 
     /// The one place that knows where each binding is stored.
@@ -1835,6 +1841,8 @@ impl Config {
 }
 
 pub const MAX_PROFILES: usize = 500;
+/// Most programs remembered in `Config::hinted_exes`; later ones are told each start.
+pub const MAX_HINTED: usize = 200;
 /// Copies of broken configs kept beside it; older ones are removed.
 const BROKEN_KEPT: usize = 5;
 /// The most a config file read by [`Config::read_file`] may have: 500 profiles with images fit.

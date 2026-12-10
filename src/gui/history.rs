@@ -55,15 +55,17 @@ impl History {
     }
 
     /// Something outside the window (hotkey, tray, game, mouse wheel) changed `was` into `now`.
-    /// That is no step and undo must not revert it: a profile switch alone is carried into
-    /// every snapshot; any other outside change clears the history.
+    /// That is no step and undo must not revert it: a profile switch and the programs told
+    /// a hint (`hinted_exes`) are carried into every snapshot; any other outside change
+    /// clears the history.
     pub(super) fn rebase(&mut self, was: &Config, now: &Config) {
-        if (Config { active: was.active, ..now.clone() }) != *was {
+        if (Config { active: was.active, hinted_exes: was.hinted_exes.clone(), ..now.clone() }) != *was {
             *self = Self::new(now.clone());
             return;
         }
         for c in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.base]) {
             c.active = now.active.min(c.profiles.len() - 1);
+            c.hinted_exes.clone_from(&now.hinted_exes);
         }
         // A step that only switched profiles is gone now; an undo must never do nothing.
         for stack in [&mut self.undo, &mut self.redo] {
@@ -165,6 +167,17 @@ mod tests {
         h.commit(&picked);
         h.rebase(&picked, &two); // a hotkey switches back to profile 0
         assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn a_program_told_a_hint_meanwhile_keeps_undo_and_stays_told() {
+        let mut h = History::new(with_length(1));
+        h.commit(&with_length(2));
+        let mut hinted = with_length(2);
+        hinted.hinted_exes.push("game.exe".into());
+        h.rebase(&with_length(2), &hinted);
+        let undone = h.undo(&hinted).unwrap();
+        assert_eq!((undone.profiles[0].lines.length, undone.hinted_exes.len()), (1, 1));
     }
 
     #[test]

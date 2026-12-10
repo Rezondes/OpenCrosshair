@@ -40,6 +40,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Monitor choice for multi-monitor setups: the General page lists each monitor with its size, position and the primary one; pointing at an entry shows its number big on that monitor. A profile can pick its own monitor on its card (not shared), and "Follow the game's monitor" moves the overlay to the monitor of a game from a profile while that game is in front (it stays there while a window of OpenCrosshair is in front)
 - German and English interface, follows the Windows language by default
 - Option to hide the crosshair from recordings and screenshots (General page, also by hotkey and in the tray menu)
+- A one-time hint per program (tray notification and a note above the tabs of the settings window) when the program in front runs in exclusive fullscreen, which draws over any overlay (use borderless instead), or when a game from a profile runs as administrator while OpenCrosshair does not, so the hotkeys do not reach it (start OpenCrosshair as administrator too). The programs told are remembered in the config, not shared; "Show hints again" on the General page forgets them. A protected game that Windows will not name is remembered by its window title, and its administrator hint cannot be matched to a profile, so only the fullscreen hint shows for it
 - Optional update check: asks GitHub for a newer release at startup (off by default) and links the download page
 
 ## Build and run

@@ -407,6 +407,15 @@ impl App {
                     });
                 }
                 ui.checkbox(&mut cfg.hide_from_capture, t("Hide crosshair from recordings and screenshots (OBS, Game Bar)", "Crosshair in Aufnahmen und Screenshots ausblenden (OBS, Game Bar)"));
+                let told = cfg.hinted_exes.len();
+                let tip = t(
+                    "OpenCrosshair says once per program when a game runs in exclusive fullscreen or as administrator, where the crosshair or the hotkeys may not work.",
+                    "OpenCrosshair sagt einmal pro Programm, wenn ein Spiel im exklusiven Vollbild oder als Administrator läuft, wo Crosshair oder Hotkeys womöglich nicht wirken.",
+                );
+                let label = format!("{} ({told})", t("Show hints again", "Hinweise wieder zeigen"));
+                if ui.add_enabled_ui(told > 0, |ui| theme::icon_button(ui, icon::RESET, &label)).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                    cfg.hinted_exes.clear();
+                }
             });
             ui.end_row();
 

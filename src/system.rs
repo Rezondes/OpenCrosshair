@@ -129,6 +129,82 @@ pub fn window_programs() -> Vec<String> {
     names
 }
 
+/// Why the overlay may not work over the program in front.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Trouble {
+    /// Exclusive Direct3D fullscreen draws over every overlay.
+    Fullscreen,
+    /// It runs as administrator and this program does not, so the keys do not reach us.
+    Elevated,
+}
+
+impl Trouble {
+    /// The hint shown once for `exe`.
+    pub fn advice(self, exe: &str) -> String {
+        match self {
+            Trouble::Fullscreen => format!("{exe} {}", crate::i18n::t(
+                "runs in exclusive fullscreen, which draws over the crosshair. Switch it to borderless (windowed fullscreen) in its video settings.",
+                "läuft im exklusiven Vollbild, das über das Crosshair zeichnet. Stelle es in seinen Grafikeinstellungen auf randlos (Vollbild im Fenster).",
+            )),
+            Trouble::Elevated => format!("{exe} {}", crate::i18n::t(
+                "runs as administrator, so the hotkeys do not reach OpenCrosshair while it is in front. Start OpenCrosshair as administrator too (right-click, \"Run as administrator\").",
+                "läuft als Administrator, deshalb kommen die Hotkeys nicht bei OpenCrosshair an, solange es im Vordergrund ist. Starte OpenCrosshair ebenfalls als Administrator (Rechtsklick, \"Als Administrator ausführen\").",
+            )),
+        }
+    }
+}
+
+/// The program in front, if the overlay likely fails over it (see [`Trouble`]): its exe
+/// name, or its window title, lowercase, when Windows refuses to name it (a protected
+/// process). Exclusive fullscreen comes first.
+pub fn foreground_trouble() -> Option<(String, Trouble)> {
+    use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return None;
+    }
+    let mut state = 0;
+    let fullscreen = unsafe { SHQueryUserNotificationState(&mut state) } >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+    let trouble = if fullscreen {
+        Trouble::Fullscreen
+    } else if unsafe { IsUserAnAdmin() } == 0 && elevated(pid) {
+        Trouble::Elevated
+    } else {
+        return None;
+    };
+    let name = exe_name(pid).or_else(|| {
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        (len > 0).then(|| from_wide(&buf).to_lowercase())
+    })?;
+    Some((name, trouble))
+}
+
+/// Whether process `pid` runs elevated. One this program may not look into counts too:
+/// a medium-integrity process cannot query an elevated one's token.
+fn elevated(pid: u32) -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return true;
+        }
+        let mut token = null_mut();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token) != 0;
+        CloseHandle(process);
+        if !opened {
+            return true;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0;
+        let ok = GetTokenInformation(token, TokenElevation, &mut e as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut len) != 0;
+        CloseHandle(token);
+        ok && e.TokenIsElevated != 0
+    }
+}
+
 /// File name of process `pid`'s exe, lowercase.
 fn exe_name(pid: u32) -> Option<String> {
     if pid == 0 {

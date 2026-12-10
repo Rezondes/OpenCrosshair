@@ -45,6 +45,9 @@ pub struct State {
     /// The settings window's pointer is over a monitor entry: that monitor's device name
     /// and number, which the overlay shows big on it. Display only, set every frame.
     pub identify_monitor: Option<(String, usize)>,
+    /// A program the overlay may fail over, told once (`Config::hinted_exes`); the settings
+    /// window takes it and shows it until closed.
+    pub hint: Option<(String, crate::system::Trouble)>,
     /// A hotkey, the tray or a game switched profiles; the overlay shows the name.
     pub profile_switched: bool,
     /// The settings window shows the general page: the overlay copies the sonar arcs and
@@ -154,7 +157,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, waiting: false, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, identify_monitor: None, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false, status: Status::default() };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, waiting: false, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, identify_monitor: None, hint: None, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false, status: Status::default() };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 

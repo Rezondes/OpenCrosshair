@@ -52,6 +52,12 @@ fn toast_opacity(age: Duration, total_ms: u32) -> Option<f32> {
     (s < total).then(|| ((total - s) / fade).min(1.0))
 }
 
+/// Whether to tell about `trouble` over `exe` now: once per program, and for a program
+/// run as administrator only if it is a game from a profile (other admin tools need no keys).
+fn hint_due(cfg: &Config, exe: &str, trouble: system::Trouble) -> bool {
+    !cfg.hinted_exes.iter().any(|e| e == exe) && cfg.hinted_exes.len() < config::MAX_HINTED && (trouble == system::Trouble::Fullscreen || cfg.profiles.iter().any(|p| p.has_game(exe)))
+}
+
 /// Whether a lens shows. `latched`: switched on by a press in toggle mode or by the settings
 /// window's button (`State::flip_lens`), until switched again. A hold key shows the lens while
 /// `held`, on top; its press ends a latch, so the key always takes over.
@@ -392,6 +398,22 @@ pub fn run(shared: Arc<Shared>) {
             identify_win.raise();
             sonar_win.raise();
             cross_win.raise();
+            if !fg_ours
+                && let Some((exe, trouble)) = system::foreground_trouble()
+                && hint_due(&cfg, &exe, trouble)
+            {
+                let advice = trouble.advice(&exe);
+                let mut st = shared.lock();
+                st.cfg.hinted_exes.push(exe.clone());
+                st.mark_changed();
+                st.hint = Some((exe, trouble));
+                drop(st);
+                // Windows may hold a notification back during fullscreen; the settings window keeps it.
+                tray::balloon("OpenCrosshair", &advice);
+                if let Some(ctx) = shared.egui.get() {
+                    ctx.request_repaint();
+                }
+            }
             let now = Status { lens_gpu, mouse_hook_refused: input::mouse::refused(), sonar: listener.as_ref().and_then(Listener::problem) };
             if now != status {
                 status = now;
@@ -756,6 +778,18 @@ mod tests {
         assert!(!aim_toward(a, Toggle, true, true, false), "toggle: the next press ends it");
         assert!(!aim_toward(a, Toggle, false, false, true), "a reset ends it");
         assert!(aim_toward(a, Toggle, true, true, true), "a press in the reset tick starts afresh");
+    }
+
+    #[test]
+    fn a_hint_comes_once_and_for_admin_programs_only_for_games() {
+        use system::Trouble::{Elevated, Fullscreen};
+        let mut cfg = Config::default();
+        cfg.profiles[0].games = vec!["game.exe".into()];
+        assert!(hint_due(&cfg, "other.exe", Fullscreen));
+        assert!(!hint_due(&cfg, "taskmgr.exe", Elevated), "not a game");
+        assert!(hint_due(&cfg, "game.exe", Elevated));
+        cfg.hinted_exes.push("game.exe".into());
+        assert!(!hint_due(&cfg, "game.exe", Fullscreen), "told once");
     }
 
     #[test]
