@@ -840,6 +840,10 @@ impl GpuLens {
         self.window.hide();
         // The capture pauses while hidden; an old previous image would mark every change meanwhile.
         (self.previous, self.moved) = (None, None);
+        // Nor may a view that moved before hiding pause the marks when the lens comes back:
+        // the queued shares are dropped (`read` skips the first frames of a new count).
+        self.moving = false;
+        self.renderer.share.frame = 0;
     }
 
     pub fn raise(&self) {

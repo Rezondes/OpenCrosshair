@@ -122,7 +122,7 @@ impl App {
         ui.label(theme::section_title(t("Hide the marks while the view moves", "Markierung ausblenden, solange sich die Ansicht bewegt")));
         egui::Grid::new("motion_pause").num_columns(3).show(ui, |ui| {
             ui.label(t("Automatic", "Automatisch"));
-            ui.checkbox(&mut p.auto, t("when much of the lens changes at once", "wenn sich viel der Lupe auf einmal ändert"));
+            ui.checkbox(&mut p.auto, t("when much of the lens changes at once", "wenn sich ein großer Teil der Lupe auf einmal ändert"));
             ui.end_row();
             if p.auto {
                 ui.label(t("More than", "Mehr als"));
