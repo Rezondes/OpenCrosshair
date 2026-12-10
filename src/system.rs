@@ -115,11 +115,16 @@ pub fn autostart_enabled() -> bool {
 
 /// Points the autostart entry at the current exe, or removes it.
 pub fn set_autostart(on: bool) -> Result<(), String> {
+    // Everything that can fail with `?` runs before the key is open, so it is always closed.
+    let cmd = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Some(wide(&format!("\"{}\" --minimized", exe.display())))
+    } else {
+        None
+    };
     let key = run_key(KEY_SET_VALUE).ok_or("Cannot open the autostart registry key.")?;
     let r = unsafe {
-        if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let cmd = wide(&format!("\"{}\" --minimized", exe.display()));
+        if let Some(cmd) = cmd {
             RegSetValueExW(key, wide(RUN_VALUE).as_ptr(), 0, REG_SZ, cmd.as_ptr() as *const u8, (cmd.len() * 2) as u32)
         } else {
             let r = RegDeleteValueW(key, wide(RUN_VALUE).as_ptr());
