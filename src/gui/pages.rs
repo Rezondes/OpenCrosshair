@@ -202,7 +202,7 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
             ui.add(egui::Slider::new(&mut lens.factor, config::ZOOM_FACTOR).suffix("x").step_by(0.25));
             ui.end_row();
         }
-        slider(ui, t("Border", "Rand"), &mut lens.border, 0..=10);
+        slider(ui, t("Border", "Rand"), &mut lens.border, config::LENS_BORDER);
         color(ui, t("Border color", "Randfarbe"), &mut lens.border_color);
         ui.label(t("Key mode", "Tastenmodus"));
         ui.horizontal(|ui| {

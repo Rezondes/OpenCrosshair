@@ -19,11 +19,32 @@ pub const MAX_LEN: u32 = 200;
 pub const MAX_THICK: u32 = 50;
 pub const MAX_RADIUS: u32 = 400;
 
-// Ranges shared by `sanitize` and the editor's sliders, so the two cannot drift.
+// Ranges shared by `sanitize` and the editor's sliders. They must match: an egui
+// slider clamps the value it draws, so a wider sanitize range would let merely
+// viewing a profile rewrite it.
+pub const ROTATION: RangeInclusive<f32> = 0.0..=360.0;
 pub const OFFSET: RangeInclusive<i32> = -500..=500;
+pub const LINE_LENGTH: RangeInclusive<u32> = 0..=MAX_LEN;
+pub const LINE_THICKNESS: RangeInclusive<u32> = 1..=MAX_THICK;
+pub const LINE_GAP: RangeInclusive<u32> = 0..=MAX_LEN;
+pub const DOT_SIZE: RangeInclusive<u32> = 1..=MAX_THICK;
+pub const RING_RADIUS: RangeInclusive<u32> = 1..=MAX_LEN;
+pub const RING_THICKNESS: RangeInclusive<u32> = 1..=MAX_THICK;
+pub const OUTLINE: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const IMAGE_SCALE: RangeInclusive<f32> = 0.1..=4.0;
 pub const LENS_RADIUS: RangeInclusive<u32> = 10..=MAX_RADIUS;
+pub const LENS_BORDER: RangeInclusive<u32> = 0..=MAX_THICK;
 pub const ZOOM_FACTOR: RangeInclusive<f32> = 1.0..=10.0;
+
+fn clamp_to<T: PartialOrd + Copy>(v: T, r: &RangeInclusive<T>) -> T {
+    if v < *r.start() {
+        *r.start()
+    } else if v > *r.end() {
+        *r.end()
+    } else {
+        v
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -361,7 +382,7 @@ impl Default for Config {
 }
 
 fn clamp_outline(o: &mut Outline) {
-    o.thickness = o.thickness.min(MAX_THICK);
+    o.thickness = clamp_to(o.thickness, &OUTLINE);
 }
 
 fn clamp_key(h: &mut Hotkey) {
@@ -377,20 +398,20 @@ impl Crosshair {
         truncate_chars(&mut self.game, 260);
         self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite(self.rotation, 0.0).rem_euclid(360.0);
-        self.offset_x = self.offset_x.clamp(*OFFSET.start(), *OFFSET.end());
-        self.offset_y = self.offset_y.clamp(*OFFSET.start(), *OFFSET.end());
+        self.offset_x = clamp_to(self.offset_x, &OFFSET);
+        self.offset_y = clamp_to(self.offset_y, &OFFSET);
         let l = &mut self.lines;
-        l.length = l.length.min(MAX_LEN);
-        l.thickness = l.thickness.clamp(1, MAX_THICK);
-        l.gap = l.gap.min(MAX_LEN);
+        l.length = clamp_to(l.length, &LINE_LENGTH);
+        l.thickness = clamp_to(l.thickness, &LINE_THICKNESS);
+        l.gap = clamp_to(l.gap, &LINE_GAP);
         clamp_outline(&mut l.outline);
-        self.dot.size = self.dot.size.clamp(1, MAX_THICK);
+        self.dot.size = clamp_to(self.dot.size, &DOT_SIZE);
         clamp_outline(&mut self.dot.outline);
-        self.ring.radius = self.ring.radius.clamp(1, MAX_LEN);
-        self.ring.thickness = self.ring.thickness.clamp(1, MAX_THICK);
+        self.ring.radius = clamp_to(self.ring.radius, &RING_RADIUS);
+        self.ring.thickness = clamp_to(self.ring.thickness, &RING_THICKNESS);
         clamp_outline(&mut self.ring.outline);
         let img = &mut self.image;
-        img.scale = finite(img.scale, 1.0).clamp(*IMAGE_SCALE.start(), *IMAGE_SCALE.end());
+        img.scale = clamp_to(finite(img.scale, 1.0), &IMAGE_SCALE);
         match img.bytes().as_deref().and_then(ImageLayer::png_size) {
             Some(size) => img.size = size,
             None => *img = ImageLayer::default(),
@@ -444,9 +465,9 @@ fn truncate_chars(s: &mut String, max: usize) {
 
 impl Lens {
     fn sanitize(&mut self) {
-        self.radius = self.radius.clamp(*LENS_RADIUS.start(), *LENS_RADIUS.end());
-        self.factor = if self.factor.is_finite() { self.factor.clamp(*ZOOM_FACTOR.start(), *ZOOM_FACTOR.end()) } else { 2.0 };
-        self.border = self.border.min(MAX_THICK);
+        self.radius = clamp_to(self.radius, &LENS_RADIUS);
+        self.factor = if self.factor.is_finite() { clamp_to(self.factor, &ZOOM_FACTOR) } else { 2.0 };
+        self.border = clamp_to(self.border, &LENS_BORDER);
     }
 }
 
@@ -601,6 +622,27 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn sanitize_keeps_every_value_a_slider_can_show() {
+        // A slider clamps what it draws; if sanitize allowed more, merely viewing a
+        // profile would rewrite it. Both sides use these ranges, checked at their ends.
+        let mut c = Crosshair::default();
+        let o = Outline { thickness: *OUTLINE.end(), ..Outline::default() };
+        c.rotation = 359.5;
+        c.lines = Lines { length: *LINE_LENGTH.end(), thickness: *LINE_THICKNESS.end(), gap: *LINE_GAP.end(), outline: o, ..Lines::default() };
+        c.dot = Dot { size: *DOT_SIZE.end(), outline: o, ..Dot::default() };
+        c.ring = Ring { radius: *RING_RADIUS.end(), thickness: *RING_THICKNESS.end(), outline: o, ..Ring::default() };
+        let before = c.clone();
+        c.sanitize();
+        assert_eq!(c, before);
+        assert!(ROTATION.contains(&c.rotation));
+
+        let mut lens = Lens { radius: *LENS_RADIUS.end(), border: *LENS_BORDER.end(), ..Lens::default() };
+        let before = lens;
+        lens.sanitize();
+        assert_eq!(lens, before);
     }
 
     #[test]

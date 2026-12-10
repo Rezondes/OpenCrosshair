@@ -134,7 +134,7 @@ fn outline(ui: &mut Ui, o: &mut Outline) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut o.enabled, "");
         ui.spacing_mut().slider_width = 70.0;
-        ui.add_enabled(o.enabled, egui::Slider::new(&mut o.thickness, 1..=5));
+        ui.add_enabled(o.enabled, egui::Slider::new(&mut o.thickness, config::OUTLINE));
         ui.add_enabled_ui(o.enabled, |ui| ui.color_edit_button_srgba_unmultiplied(&mut o.color));
     });
     ui.end_row();

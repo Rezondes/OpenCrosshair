@@ -250,7 +250,7 @@ impl App {
             ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
             ui.end_row();
             ui.label(t("Rotation", "Drehung"));
-            ui.add(egui::Slider::new(&mut c.rotation, 0.0..=359.0).suffix("°"));
+            ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));
             ui.end_row();
             ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t(
                 "Moves the crosshair away from the screen center, in pixels.",
@@ -305,9 +305,9 @@ impl App {
 fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
     let l = &mut c.lines;
     section(ui, "lines", t("Lines", "Linien"), &mut l.enabled, |ui| {
-        slider(ui, t("Length", "Länge"), &mut l.length, 0..=100);
-        slider(ui, t("Thickness", "Dicke"), &mut l.thickness, 1..=20);
-        slider(ui, t("Gap", "Abstand"), &mut l.gap, 0..=50);
+        slider(ui, t("Length", "Länge"), &mut l.length, config::LINE_LENGTH);
+        slider(ui, t("Thickness", "Dicke"), &mut l.thickness, config::LINE_THICKNESS);
+        slider(ui, t("Gap", "Abstand"), &mut l.gap, config::LINE_GAP);
         ui.label(t("T-style", "T-Form"));
         ui.checkbox(&mut l.t_style, t("no top line", "ohne obere Linie"));
         ui.end_row();
@@ -321,7 +321,7 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     let parity_clash = c.lines.enabled && c.lines.length > 0 && c.dot.shape == DotShape::Square && c.lines.thickness % 2 != c.dot.size % 2;
     let d = &mut c.dot;
     section(ui, "dot", t("Center dot", "Mittelpunkt"), &mut d.enabled, |ui| {
-        slider(ui, t("Size", "Größe"), &mut d.size, 1..=20);
+        slider(ui, t("Size", "Größe"), &mut d.size, config::DOT_SIZE);
         if parity_clash {
             ui.label("");
             ui.small(t(
@@ -341,8 +341,8 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     });
     let r = &mut c.ring;
     section(ui, "ring", t("Circle", "Kreis"), &mut r.enabled, |ui| {
-        slider(ui, t("Radius", "Radius"), &mut r.radius, 1..=100);
-        slider(ui, t("Thickness", "Dicke"), &mut r.thickness, 1..=10);
+        slider(ui, t("Radius", "Radius"), &mut r.radius, config::RING_RADIUS);
+        slider(ui, t("Thickness", "Dicke"), &mut r.thickness, config::RING_THICKNESS);
         color(ui, t("Color", "Farbe"), &mut r.color);
         outline(ui, &mut r.outline);
     });
