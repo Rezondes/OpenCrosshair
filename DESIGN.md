@@ -54,7 +54,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 - Pressed: fill 10 % toward black (`press_fill`); filled buttons 16 %.
 - Pointer: the hand cursor on every clickable element.
 - Focus: egui's focus outline in the selection stroke, 1.5 px `ACCENT`.
-- Disabled: whole widget at 40 % opacity (egui `disabled_alpha`).
+- Disabled: whole widget at 40 % opacity (egui `disabled_alpha`), except filled buttons: they turn into a `RAISED` plate with a `TEXT_MUTED` label (5.2:1), so a faded fill never carries an unreadable label.
 - Selected: `ACCENT` at 16 % over the surface, text stays `TEXT`, plus a 3 px `ACCENT` bar on the leading edge for list rows.
 
 ## Status and badges

@@ -250,12 +250,19 @@ pub fn danger_button(ui: &mut Ui, icon: char, label: &str) -> Response {
 }
 
 /// A filled button whose hover and press derive from `fill`, like every other control.
-/// (`Button::fill` would freeze one colour for all states.)
+/// (`Button::fill` would freeze one colour for all states.) Disabled, it turns into a
+/// plain RAISED plate with a TEXT_MUTED label instead of a faded fill.
 fn filled_button(ui: &mut Ui, icon: char, label: &str, fill: Color32, fg: Color32) -> Response {
     ui.scope(|ui| {
+        let (fill, fg) = if ui.is_enabled() { (fill, fg) } else { (RAISED, TEXT_MUTED) };
+        if !ui.is_enabled() {
+            ui.set_opacity(1.0);
+        }
+        // The global override_text_color would win over fg_stroke.
+        ui.visuals_mut().override_text_color = Some(fg);
         let w = &mut ui.visuals_mut().widgets;
         // Light fills need bigger steps than the dark planes to show a change.
-        for (state, f) in [(&mut w.inactive, fill), (&mut w.hovered, mix(fill, Color32::WHITE, 0.14)), (&mut w.active, mix(fill, Color32::BLACK, 0.16))] {
+        for (state, f) in [(&mut w.noninteractive, fill), (&mut w.inactive, fill), (&mut w.hovered, mix(fill, Color32::WHITE, 0.14)), (&mut w.active, mix(fill, Color32::BLACK, 0.16))] {
             state.weak_bg_fill = f;
             state.bg_fill = f;
             state.fg_stroke = Stroke::new(1.5, fg);
