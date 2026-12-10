@@ -116,7 +116,8 @@ impl Capture {
             if key == ESCAPE || key == MOUSE_LEFT || (key == TAB && down(ALT)) {
                 return Captured::Cancelled;
             }
-            return Captured::Done(Hotkey { key, ctrl: down(CTRL), shift: down(SHIFT), alt: down(ALT) });
+            let m = Mods::now();
+            return Captured::Done(Hotkey { key, ctrl: m.ctrl, shift: m.shift, alt: m.alt });
         }
         // Left/right specific codes, so "Left Shift" can be bound on its own.
         match (0xA0..=0xA5).find(|&vk| down(vk)) {
