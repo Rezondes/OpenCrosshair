@@ -1,10 +1,11 @@
 //! Settings window. Closing it only hides it; the overlay and tray icon keep running.
 //! This file holds the app state, the frame loop and small shared widgets;
-//! `chrome`, `crosshair` and `pages` hold the window frame and the pages.
+//! `chrome` holds the window frame, `profiles` the sidebar, `crosshair` and `pages` the pages.
 
 mod chrome;
 mod crosshair;
 mod pages;
+mod profiles;
 
 use crate::config::{Bind, Config, Crosshair};
 use crate::i18n;
