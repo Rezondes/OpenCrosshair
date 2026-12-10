@@ -383,7 +383,7 @@ impl App {
         // Side by side when both cards get their full width, stacked otherwise.
         const LENS_CARD: f32 = 420.0;
         let side_by_side = ui.available_width() >= 2.0 * LENS_CARD + theme::SP_4;
-        let width = if side_by_side { ((ui.available_width() - theme::SP_4) / 2.0).min(520.0) } else { ui.available_width().min(520.0) };
+        let width = if side_by_side { (ui.available_width() - theme::SP_4) / 2.0 } else { ui.available_width() }.min(520.0);
         if side_by_side {
             ui.horizontal_top(|ui| {
                 self.lens_card(ui, cfg, true, width);
@@ -754,10 +754,6 @@ fn window_button(ui: &mut Ui, ic: char, close: bool) -> egui::Response {
     resp
 }
 
-fn rgba32(c: [u8; 4]) -> Color32 {
-    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
-}
-
 fn color(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
     ui.label(label);
     ui.color_edit_button_srgba_unmultiplied(c);
@@ -819,7 +815,8 @@ fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4]) {
         ui.label(theme::section_title(text));
         // Same colour as the ring this lens draws on the screen while the tab is open.
         let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 5.0, rgba32(color));
+        let [r, g, b, a] = color;
+        ui.painter().circle_filled(dot.center(), 5.0, Color32::from_rgba_unmultiplied(r, g, b, a));
     });
     ui.add_space(theme::SP_1);
 }

@@ -83,7 +83,7 @@ impl Keys {
     }
 }
 
-pub fn any_down() -> bool {
+fn any_down() -> bool {
     (1..=0xFE).any(down)
 }
 
@@ -147,17 +147,19 @@ pub fn hotkey_name(h: &Hotkey) -> String {
 }
 
 fn key_name(vk: u32) -> String {
-    let fixed = match vk {
+    let mouse = match vk {
         0x01 => t("Mouse Left", "Maus links"),
         0x02 => t("Mouse Right", "Maus rechts"),
         0x04 => t("Mouse Middle", "Maus Mitte"),
         0x05 => t("Mouse 4", "Maus 4"),
         0x06 => t("Mouse 5", "Maus 5"),
-        _ => "",
+        _ => return keyboard_key_name(vk),
     };
-    if !fixed.is_empty() {
-        return fixed.into();
-    }
+    mouse.into()
+}
+
+/// Windows' own (localized) name for a keyboard key.
+fn keyboard_key_name(vk: u32) -> String {
     // Keys that share a scan code with the numpad need the extended bit.
     let extended = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5C | 0x6F | 0x90 | 0xA3 | 0xA5);
     let mut buf = [0u16; 64];
