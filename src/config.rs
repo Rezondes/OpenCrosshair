@@ -6,6 +6,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -143,8 +144,12 @@ impl ImageLayer {
     }
 
     pub fn from_png(bytes: &[u8]) -> Result<Self, String> {
-        let size = Self::png_size(bytes).ok_or(format!("PNG only, at most {MAX_IMAGE_SIDE}x{MAX_IMAGE_SIDE} px and {} KB", MAX_IMAGE_BYTES / 1024))?;
-        tiny_skia::Pixmap::decode_png(bytes).map_err(|e| format!("Broken PNG: {e}"))?;
+        let size = Self::png_size(bytes).ok_or(format!(
+            "{} {MAX_IMAGE_SIDE}x{MAX_IMAGE_SIDE} px, {} KB.",
+            t("PNG only, at most", "Nur PNG, höchstens"),
+            MAX_IMAGE_BYTES / 1024
+        ))?;
+        tiny_skia::Pixmap::decode_png(bytes).map_err(|e| format!("{} {e}", t("Broken PNG:", "Defektes PNG:")))?;
         Ok(Self { png: STANDARD.encode(bytes), scale: 1.0, size })
     }
 }
@@ -381,14 +386,14 @@ impl Crosshair {
     pub fn from_share_code(code: &str) -> Result<Self, String> {
         let code = code.trim();
         if code.len() > 1024 * 1024 {
-            return Err("Code is too long.".into());
+            return Err(t("Code is too long.", "Code ist zu lang.").into());
         }
         let json = match code.strip_prefix(SHARE_PREFIX) {
-            Some(b64) => URL_SAFE_NO_PAD.decode(b64.trim()).map_err(|e| format!("Invalid code: {e}"))?,
+            Some(b64) => URL_SAFE_NO_PAD.decode(b64.trim()).map_err(|e| format!("{} {e}", t("Invalid code:", "Ungültiger Code:")))?,
             None if code.starts_with('{') => code.as_bytes().to_vec(),
-            None => return Err(format!("Code must start with {SHARE_PREFIX}")),
+            None => return Err(format!("{} {SHARE_PREFIX}", t("The code must start with", "Der Code muss beginnen mit"))),
         };
-        let mut c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("Invalid crosshair: {e}"))?;
+        let mut c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("{} {e}", t("Invalid crosshair:", "Ungültiges Crosshair:")))?;
         c.game.clear();
         c.sanitize();
         Ok(c)

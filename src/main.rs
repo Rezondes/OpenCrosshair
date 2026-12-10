@@ -8,6 +8,7 @@ mod input;
 mod overlay;
 mod render;
 mod system;
+mod theme;
 mod tray;
 
 use std::sync::Arc;
@@ -58,8 +59,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)
-            .with_inner_size([920.0, 640.0])
-            .with_min_inner_size([760.0, 500.0])
+            .with_inner_size([1040.0, 700.0])
+            .with_min_inner_size([860.0, 560.0])
+            // Own title bar in gui.rs; DWM still rounds the corners below.
+            .with_decorations(false)
             .with_icon(eframe::egui::IconData { rgba: icon::rgba(icon_side), width: icon_side, height: icon_side }),
         ..Default::default()
     };
@@ -72,9 +75,20 @@ fn main() -> eframe::Result {
                 && let RawWindowHandle::Win32(w) = h.as_raw()
             {
                 shared.settings_hwnd.store(w.hwnd.get(), Ordering::Relaxed);
+                round_corners(w.hwnd.get());
             }
+            theme::install_fonts(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             let _ = shared.egui.set(cc.egui_ctx.clone());
             Ok(Box::new(gui::App::new(shared, minimized)))
         }),
     )
+}
+
+/// Windows 11 rounds and outlines undecorated windows only on request.
+/// Older Windows ignores the attribute and keeps square corners.
+fn round_corners(hwnd: isize) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    let pref = DWMWCP_ROUND;
+    unsafe { DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const _ as _, size_of_val(&pref) as u32) };
 }

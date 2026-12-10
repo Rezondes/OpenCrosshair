@@ -1,0 +1,94 @@
+# Design System: OpenCrosshair (assumed, confirm before shipping)
+
+World: scope glass, illuminated reticles, rangefinder readouts. A precise tool a player tunes between rounds, in a dark room, next to a running game.
+
+Character: a dark instrument panel with one phosphor-green light; calm, exact, nothing decorative.
+
+The tokens live in `src/theme.rs` under the same names. Take every colour, size, gap, radius, shadow and duration from there.
+
+## Color
+
+Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast keeps the green reading as "lit".
+
+| Token | Hex | Why |
+|---|---|---|
+| `BG` | `#0E1113` | Window background and title bar; darkest plane |
+| `SURFACE` | `#161A1E` | Side panel and cards; one step up |
+| `RAISED` | `#1E2328` | Inputs, buttons, hovered rows; the step you can touch |
+| `LINE` | `#2A3037` | Hairline for dividers inside a card only |
+| `CONTROL` | `#5E6876` | Empty checkbox and radio boxes, slider rails: 3.10:1 on `SURFACE` so they read as controls; the check mark on it (`TEXT`) is 4.67:1 |
+| `TEXT` | `#E6EAEE` | Body text, 14.47:1 on `SURFACE` |
+| `TEXT_MUTED` | `#8B95A1` | Hints and secondary labels, 6.24:1 on `BG`, 5.21:1 on `RAISED` |
+| `ACCENT` | `#4BE38A` | Phosphor green, the reticle's light. Only for "on" and "this one": the active tab indicator, the selected profile, checked and filled controls. 11.42:1 on `BG` |
+| `ACCENT_FG` | `#06140C` | Label on an `ACCENT` fill, 11.37:1 |
+| `DANGER` | `#FF7A82` | Danger text and icons, 7.54:1 on `BG`; hue 356 deg, 151 deg from the accent (145 deg) |
+| `DANGER_FILL` | `#C4313B` | Fill of the one destructive button, white label 5.46:1 |
+| `LENS_ZOOM` | `#00C8FF` | On-screen outline of the zoom radius (functional, drawn over games) |
+| `LENS_INVERT` | `#FF50C8` | On-screen outline of the inversion radius (functional) |
+| `BACKDROP` | black at 59 % | Dims the window behind a modal |
+| `PREVIEW_DARK` / `PREVIEW_GRAY` / `PREVIEW_LIGHT` | `#1E2024` / `#808080` / `#E1E1DC` | Preview backdrops that stand in for game scenes, not UI colours |
+
+## Typography
+
+- **Bahnschrift** (`C:\Windows\Fonts\bahnschrift.ttf`): display face for the app name, the tab labels and the sidebar heading. Its DIN shapes are the lettering on optics and rangefinders.
+- **Segoe UI** (`segoeui.ttf`) for body, **Segoe UI Semibold** (`seguisb.ttf`) for section titles and buttons. The native Windows text face, so the tool reads as part of the system it sits on.
+- **Segoe Fluent Icons** (`SegoeIcons.ttf`, Windows 11) or **Segoe MDL2 Assets** (`segmdl2.ttf`, Windows 10) for icons.
+- Bahnschrift's glyphs are shifted down by 16 % of the font size (`BAHNSCHRIFT_Y_OFFSET`): egui centres the line box, and Bahnschrift's box has extra room below the baseline, so its capitals sat about 3 px above icons and the logo on the same row. Measured, not guessed; re-measure if the font changes.
+- Loaded from `C:\Windows\Fonts` at startup by `theme::install_fonts`; a missing file falls back to egui's built-in fonts (Ubuntu-Light, Hack), so the app never fails to start over a font.
+- Scale (px): 11.5 small / 13.5 body and buttons / 15 card title (Segoe UI Semibold) and sidebar heading (Bahnschrift) / 16 tab labels (Bahnschrift) / 17 app name (Bahnschrift). Contrast lives in the second family and the weight jump, not in size; a settings tool has no hero text.
+
+## Spacing
+
+- Base unit 4 px. Scale: 4 / 8 / 12 / 20 (`SP_1` .. `SP_4`).
+- Dense inside a card (8 between rows, 12 between label and control), generous between cards (20) and around the page (20). A settings tool is scanned, so groups must separate at a glance.
+
+## Shape & elevation
+
+- Radii: 6 controls (`R_CONTROL`), 10 cards (`R_CARD`), 8 window and popups (`R_WINDOW`), 999 pills (`R_PILL`) for the tab indicator and chips.
+- Separation language: **shadows**. Cards are `SURFACE` planes lifted by `SHADOW_CARD` (0, 4, blur 16, black 45 %), popups by `SHADOW_POPUP` (0, 8, blur 24, black 55 %). No borders around groups; `LINE` only divides rows inside one card.
+
+## States
+
+- Hover: fill 10 % toward white (`hover_fill`); list rows, tabs and title bar buttons fade it in over `ANIM_FAST`. Filled buttons (`ACCENT`, `DANGER_FILL`) step 14 %, since small steps vanish on a light fill.
+- Pressed: fill 10 % toward black (`press_fill`); filled buttons 16 %.
+- Pointer: the hand cursor on every clickable element.
+- Focus: egui's focus outline in the selection stroke, 1.5 px `ACCENT`.
+- Disabled: whole widget at 40 % opacity (egui `disabled_alpha`).
+- Selected: `ACCENT` at 16 % over the surface, text stays `TEXT`, plus a 3 px `ACCENT` bar on the leading edge for list rows.
+
+## Status and badges
+
+- Success: `ACCENT` text on `ACCENT` 12 % over `SURFACE` (`#1C322B`), 8.21:1, with a check icon.
+- Error: `DANGER` text on `DANGER` 12 % over `SURFACE` (`#302125`), 6.10:1, with an error icon.
+- Messages appear as a toast at the bottom right and leave after 4 s.
+
+## Motion
+
+- `ANIM_FAST` 120 ms for hover fades; `ANIM_MED` 220 ms for the tab indicator slide and the toast.
+- Easing: cubic-out for the toast (fade plus a 12 px rise); egui's default for hover fades and the indicator slide; nothing bounces.
+- Motion explains a change of place or state; no ambient animation.
+
+## Layout
+
+- Sidebar 230 px, fixed. Window minimum 860 x 560.
+- Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits.
+- Lens page: the two cards sit side by side from 860 px of content width, stacked below that; each at most 520 px wide.
+- Hotkeys, Share, General: content at most 760 px wide; longer lines are harder to scan.
+- Scroll areas leave a 12 px lane for the scroll bar, so it never sits on a card edge.
+
+## Components
+
+- **Logo**: the reticle (ring, four ticks across it, centre dot) in `ACCENT`. App, exe and tray icon put it on a `SURFACE` tile; the title bar shows it without the tile at 20 px, rendered at the exact pixel size. A bare "+" would read as "add".
+- **Title bar**: own, 40 px, `BG`; logo, app name in Bahnschrift, active profile chip; minimize, maximize/restore, close (hides to tray) at the right; close hovers to `DANGER_FILL`. Drag to move, double-click to maximize, 5 px edges resize.
+- **Icon button**: icon + label, `RAISED` fill, `R_CONTROL`; icon-only in the title bar.
+- **Primary button**: `ACCENT` fill, `ACCENT_FG` label. Used for the one main action of a page (copy share code, import).
+- **Destructive button**: `DANGER_FILL` with white label, only in the delete confirmation.
+- **Modal**: for destructive confirmations only. Centred over `BACKDROP`, `SURFACE`, `R_CARD`, `SHADOW_POPUP`, 20 px padding, 380 px wide; icon and question as title, one sentence naming what is lost, then Cancel and the destructive button at the right. Escape or a click on the backdrop cancels.
+- **Tab bar**: icon + label per page in Bahnschrift 16, `TEXT` when active and `TEXT_MUTED` otherwise, a 3 px `ACCENT` pill under the active tab that slides between tabs.
+- **Profile row**: 30 px (42 px with a bound game, shown below the name with a game icon); active row `ACCENT` 16 % over `BG` with a 3 px `ACCENT` bar at the left.
+- **Card**: `SURFACE`, `R_CARD`, `SHADOW_CARD`, 12 px inner margin, a semibold title row with an optional switch.
+- **Preview**: the signature element. A card with the crosshair at 4x on a chosen backdrop, with faint centre guides (on by default) through the true centre, so centring is visible at a glance.
+
+## Voice
+
+- Plain, short, in the user's language (German or English). Buttons are verbs ("Kopieren", "Importieren"). No exclamation marks.
