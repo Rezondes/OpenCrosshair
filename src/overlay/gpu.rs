@@ -733,8 +733,9 @@ impl GpuLens {
         // What the shader reads: the capture area plus the sharpening reach.
         let (hw, hh) = (sizes.cap.0 / 2 + 3, sizes.cap.1 / 2 + 3);
         let region = RECT { left: src_center.0 - hw, top: src_center.1 - hh, right: src_center.0 + hw + 1, bottom: src_center.1 + hh + 1 };
-        self.track_motion(p.filter.is_some() && p.grade.motion)?;
         let fresh = self.update_desktop(WAIT_MS, region)?;
+        // After the update, so a new previous image starts from the current one.
+        self.track_motion(p.filter.is_some() && p.grade.motion)?;
         let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
         let size = (sizes.out.0 as u32, sizes.out.1 as u32);
         let mut c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
@@ -762,6 +763,8 @@ impl GpuLens {
 
     pub fn hide(&mut self) {
         self.window.hide();
+        // The capture pauses while hidden; an old previous image would mark every change meanwhile.
+        (self.previous, self.moved) = (None, None);
     }
 
     pub fn raise(&self) {
@@ -903,7 +906,7 @@ mod tests {
         let mut samples = 0;
         for i in 0..40 {
             cfg.zoom.radius = if i < 20 { 150 } else { 600 };
-            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };
+            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, motion: true, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };
             let t = std::time::Instant::now();
             if lens.frame(center, &p, p.sizes((640, 360)), true).expect("frame").is_some() {
                 samples += 1;
