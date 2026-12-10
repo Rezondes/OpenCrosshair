@@ -148,11 +148,15 @@ impl LayeredWindow {
         let side = pm.width() as i32;
         unsafe {
             if side != self.side {
+                let mut bits = null_mut();
+                let dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if dib.is_null() {
+                    return; // out of GDI memory: skip this frame, keep the old bitmap
+                }
                 if !self.dib.is_null() {
                     DeleteObject(self.dib);
                 }
-                let mut bits = null_mut();
-                self.dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                self.dib = dib;
                 SelectObject(self.mem, self.dib);
                 self.bits = bits as *mut u8;
                 self.side = side;
@@ -210,12 +214,16 @@ impl Capture {
         }
     }
 
-    /// BGRA pixels of the `side` x `side` square centered on (`cx`, `cy`).
-    fn grab(&mut self, cx: i32, cy: i32, side: i32) -> &[u8] {
+    /// BGRA pixels of the `side` x `side` square centered on (`cx`, `cy`),
+    /// or `None` when GDI cannot allocate the buffer.
+    fn grab(&mut self, cx: i32, cy: i32, side: i32) -> Option<&[u8]> {
         unsafe {
             if side != self.side {
                 let mut bits = null_mut();
                 let dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if dib.is_null() {
+                    return None;
+                }
                 let old = SelectObject(self.mem, dib);
                 if self.side != 0 {
                     DeleteObject(old);
@@ -224,7 +232,7 @@ impl Capture {
                 self.side = side;
             }
             BitBlt(self.mem, 0, 0, side, side, self.screen, cx - side / 2, cy - side / 2, SRCCOPY);
-            std::slice::from_raw_parts(self.bits, (side * side * 4) as usize)
+            Some(std::slice::from_raw_parts(self.bits, (side * side * 4) as usize))
         }
     }
 }
@@ -405,7 +413,10 @@ pub fn run(shared: Arc<Shared>) {
         }
         preview_drawn = None;
         let (cap_side, out_side) = render::lens_sizes(zoom, invert);
-        let grab = capture.grab(center.0, center.1, cap_side);
+        let Some(grab) = capture.grab(center.0, center.1, cap_side) else {
+            std::thread::sleep(Duration::from_millis(4));
+            continue;
+        };
         let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
         render::lenses(&mut out, grab, cap_side, zoom, invert, cross_in_lens.then_some(&cross));
         let was_shown = lens_win.shown;
