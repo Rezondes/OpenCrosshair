@@ -65,7 +65,7 @@ impl Dib {
 pub struct LayeredWindow {
     hwnd: HWND,
     dib: Dib,
-    pub shown: bool,
+    shown: bool,
 }
 
 impl LayeredWindow {
@@ -117,6 +117,10 @@ impl LayeredWindow {
                 self.shown = true;
             }
         }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
     }
 
     pub fn hide(&mut self) {

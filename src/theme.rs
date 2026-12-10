@@ -199,12 +199,12 @@ fn visuals() -> egui::Visuals {
 }
 
 /// Hover: 10 % toward white. Smaller steps vanish on the dark planes.
-pub fn hover_fill(c: Color32) -> Color32 {
+fn hover_fill(c: Color32) -> Color32 {
     mix(c, Color32::WHITE, 0.10)
 }
 
 /// Pressed: 10 % toward black, so a click reads against both rest and hover.
-pub fn press_fill(c: Color32) -> Color32 {
+fn press_fill(c: Color32) -> Color32 {
     mix(c, Color32::BLACK, 0.10)
 }
 

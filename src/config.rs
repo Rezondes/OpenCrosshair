@@ -15,9 +15,9 @@ use std::path::PathBuf;
 pub type Rgba = [u8; 4];
 
 pub const SHARE_PREFIX: &str = "OCH1:";
-pub const MAX_LEN: u32 = 200;
-pub const MAX_THICK: u32 = 50;
-pub const MAX_RADIUS: u32 = 400;
+const MAX_LEN: u32 = 200;
+const MAX_THICK: u32 = 50;
+const MAX_RADIUS: u32 = 400;
 
 // Ranges shared by `sanitize` and the editor's sliders. They must match: an egui
 // slider clamps the value it draws, so a wider sanitize range would let merely
@@ -178,7 +178,7 @@ impl ImageLayer {
     }
 
     /// Width and height from the PNG header, if the file is small enough to accept.
-    pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
         if bytes.len() > MAX_IMAGE_BYTES || bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
             return None;
         }
@@ -199,7 +199,7 @@ impl ImageLayer {
 }
 
 pub const MAX_IMAGE_SIDE: u32 = 256;
-pub const MAX_IMAGE_BYTES: usize = 256 * 1024;
+const MAX_IMAGE_BYTES: usize = 256 * 1024;
 /// Largest share code or crosshair file accepted; an embedded image is the bulk of it.
 pub const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 

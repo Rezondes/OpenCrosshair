@@ -20,12 +20,12 @@ fn from_wide(buf: &[u16]) -> String {
 pub struct Monitor {
     /// Device name like `\\.\DISPLAY1`, stable across restarts.
     pub name: String,
-    pub rect: RECT,
+    rect: RECT,
     pub primary: bool,
 }
 
 impl Monitor {
-    pub fn center(&self) -> (i32, i32) {
+    fn center(&self) -> (i32, i32) {
         ((self.rect.left + self.rect.right) / 2, (self.rect.top + self.rect.bottom) / 2)
     }
 

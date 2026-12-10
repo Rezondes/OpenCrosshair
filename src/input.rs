@@ -16,7 +16,7 @@ const MOUSE_LEFT: u32 = 0x01;
 const SIDED_MODIFIERS: std::ops::RangeInclusive<u32> = 0xA0..=0xA5;
 const TAB: u32 = 0x09;
 
-pub fn down(vk: u32) -> bool {
+fn down(vk: u32) -> bool {
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
 }
 

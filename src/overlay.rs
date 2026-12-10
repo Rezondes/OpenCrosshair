@@ -191,7 +191,7 @@ pub fn run(shared: Arc<Shared>) {
         };
         let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
         render::lenses(&mut out, grab, cap_side, zoom, invert, cross_in_lens.then_some(&cross));
-        let was_shown = lens_win.shown;
+        let was_shown = lens_win.shown();
         lens_win.present(&out, center);
         if !was_shown {
             cross_win.raise();
