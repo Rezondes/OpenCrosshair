@@ -263,6 +263,20 @@ impl App {
                 ));
                 ui.add_space(theme::SP_1);
                 theme::form_grid("sonar").show(ui, |ui| {
+                    ui.label(t("Output device", "Ausgabegerät"));
+                    let default = t("Windows default output", "Standardausgabegerät");
+                    let shown = if s.device.is_empty() { default } else { s.device.as_str() };
+                    egui::ComboBox::from_id_salt("sonar_device").selected_text(shown).width(240.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.device, String::new(), default);
+                        // Listed only while open; a few milliseconds of COM.
+                        for name in crate::sonar::output_devices() {
+                            ui.selectable_value(&mut s.device, name.clone(), name);
+                        }
+                    }).response.on_hover_text(t(
+                        "Pick the output your game plays on, for example a game channel of a mixer. The default follows Windows when it switches devices.",
+                        "Wähle die Ausgabe, auf der dein Spiel läuft, etwa einen Game-Kanal eines Mixers. Der Standard folgt Windows, wenn es das Gerät wechselt.",
+                    ));
+                    ui.end_row();
                     ui.label(t("Sensitivity", "Empfindlichkeit"));
                     ui.add(egui::Slider::new(&mut s.sensitivity, config::SONAR_SENSITIVITY).suffix(" %"));
                     ui.end_row();

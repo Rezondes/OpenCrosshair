@@ -1,6 +1,6 @@
 //! Sonar: which way loud sounds come from, guessed from the channel levels of what
 //! the PC plays. `Detector` and `Arcs` are pure; `Listener` feeds the detector from a
-//! WASAPI loopback capture of the default output device on its own thread, and only
+//! WASAPI loopback capture of the chosen output device on its own thread, and only
 //! while it lives. Nothing is stored or sent anywhere.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -167,20 +167,23 @@ impl Arcs {
     }
 }
 
-/// Listens to the default output device on its own thread while this lives.
+/// Listens to an output device on its own thread while this lives.
 pub struct Listener {
+    /// As in `config::Sonar::device`; empty follows the Windows default.
+    pub device: String,
     /// Percent. The thread holds only a weak reference: dropping this stops it.
     sensitivity: Arc<AtomicU32>,
     pub events: Receiver<Event>,
 }
 
 impl Listener {
-    pub fn start(sensitivity: u32) -> Self {
+    pub fn start(sensitivity: u32, device: String) -> Self {
         let sensitivity = Arc::new(AtomicU32::new(sensitivity));
         let (tx, events) = channel();
         let alive = Arc::downgrade(&sensitivity);
-        std::thread::spawn(move || listen(alive, tx));
-        Self { sensitivity, events }
+        let want = device.clone();
+        std::thread::spawn(move || listen(alive, tx, &want));
+        Self { device, sensitivity, events }
     }
 
     pub fn set_sensitivity(&self, percent: u32) {
@@ -190,11 +193,11 @@ impl Listener {
 
 /// Runs until the `Listener` is dropped. No device, a failed capture or a lost device
 /// is logged and tried again a little later.
-fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>) {
+fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>, want: &str) {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     while alive.strong_count() > 0 {
-        if let Err(e) = capture(&alive, &tx) {
+        if let Err(e) = capture(&alive, &tx, want) {
             eprintln!("sonar: {e}");
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -205,9 +208,58 @@ fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>) {
     }
 }
 
-/// Loopback capture of the default output device into a detector, until the `Listener`
-/// is gone or another device becomes the default (then Ok, to reopen on that one).
-fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>) -> windows::core::Result<()> {
+/// Friendly name of an output device, such as "Speakers (Realtek(R) Audio)".
+unsafe fn device_name(d: &windows::Win32::Media::Audio::IMMDevice) -> windows::core::Result<String> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::STGM_READ;
+    // PKEY_Device_FriendlyName, local so the feature list stays short.
+    const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    unsafe { Ok(d.OpenPropertyStore(STGM_READ)?.GetValue(&FRIENDLY_NAME)?.to_string()) }
+}
+
+/// Names of the active output devices, for choosing one to listen to.
+pub fn output_devices() -> Vec<String> {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let names = (|| -> windows::core::Result<Vec<String>> {
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            (0..list.GetCount()?).map(|i| device_name(&list.Item(i)?)).collect()
+        }
+    })()
+    .unwrap_or_default();
+    if com.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    names
+}
+
+/// The active output device whose name contains `want` (case ignored), or the
+/// default one when `want` is empty.
+unsafe fn open_device(devices: &windows::Win32::Media::Audio::IMMDeviceEnumerator, want: &str) -> windows::core::Result<windows::Win32::Media::Audio::IMMDevice> {
+    use windows::Win32::Media::Audio::*;
+    unsafe {
+        if want.is_empty() {
+            return devices.GetDefaultAudioEndpoint(eRender, eConsole);
+        }
+        let want = want.to_lowercase();
+        let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..list.GetCount()? {
+            let d = list.Item(i)?;
+            if device_name(&d)?.to_lowercase().contains(&want) {
+                return Ok(d);
+            }
+        }
+        Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, format!("no output device named {want:?}")))
+    }
+}
+
+/// Loopback capture of the output device `want` (see [`open_device`]) into a detector,
+/// until the `Listener` is gone or, when following the default, another device becomes
+/// the default (then Ok, to reopen on that one).
+fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>, want: &str) -> windows::core::Result<()> {
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
@@ -227,7 +279,7 @@ fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>) -> windows::core::Result
     };
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let device = open_device(&devices, want)?;
         let device_id = id(&device)?;
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let format = client.GetMixFormat()?;
@@ -274,7 +326,7 @@ fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>) -> windows::core::Result
                     });
                     packets.ReleaseBuffer(frames)?;
                 }
-                if checked.elapsed() > Duration::from_secs(2) {
+                if want.is_empty() && checked.elapsed() > Duration::from_secs(2) {
                     checked = Instant::now();
                     if id(&devices.GetDefaultAudioEndpoint(eRender, eConsole)?)? != device_id {
                         return Ok(());
@@ -392,7 +444,7 @@ mod tests {
         let t = std::thread::spawn(move || {
             use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
-            let r = capture(&weak, &tx);
+            let r = capture(&weak, &tx, "");
             unsafe { CoUninitialize() };
             r
         });
@@ -402,5 +454,36 @@ mod tests {
         t.join().unwrap().expect("loopback capture");
         println!("stopped after {:?}, {} events", stopped.elapsed(), rx.try_iter().count());
         assert!(stopped.elapsed() < Duration::from_millis(500));
+    }
+
+    /// `SONAR_DEVICE="Ingame Mic" cargo test hears_a_named_device -- --ignored --nocapture`
+    /// while a game plays on that device: prints every event for 20 seconds.
+    #[test]
+    #[ignore = "needs a playing output device named in SONAR_DEVICE"]
+    fn hears_a_named_device() {
+        println!("output devices: {:?}", output_devices());
+        let want = std::env::var("SONAR_DEVICE").unwrap_or_default();
+        let alive = Arc::new(AtomicU32::new(50));
+        let weak = Arc::downgrade(&alive);
+        let (tx, rx) = channel();
+        let t = std::thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
+            let r = capture(&weak, &tx, &want);
+            unsafe { CoUninitialize() };
+            r
+        });
+        let start = Instant::now();
+        let mut n = 0;
+        while start.elapsed() < Duration::from_secs(20) {
+            while let Ok(e) = rx.try_recv() {
+                n += 1;
+                println!("{:6.2}s  angle {:7.1}  strength {:.2}", start.elapsed().as_secs_f32(), e.angle, e.strength);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(alive);
+        t.join().unwrap().expect("loopback capture");
+        println!("{n} events in 20 s");
     }
 }

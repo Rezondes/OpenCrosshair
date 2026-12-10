@@ -224,10 +224,12 @@ impl Default for Spread {
 
 /// Arcs around the crosshair that light up toward loud sounds (see `sonar.rs`).
 /// Global: it is about the audio, not the crosshair look.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Sonar {
     pub enabled: bool,
+    /// Name of the output device to listen to; empty follows the Windows default.
+    pub device: String,
     /// Higher lights up on sounds closer to the background level.
     pub sensitivity: u32,
     /// From the crosshair center to the middle of the arcs.
@@ -239,7 +241,7 @@ pub struct Sonar {
 
 impl Default for Sonar {
     fn default() -> Self {
-        Self { enabled: false, sensitivity: 50, radius: 60, size: 6, color: [255, 170, 0, 255] }
+        Self { enabled: false, device: String::new(), sensitivity: 50, radius: 60, size: 6, color: [255, 170, 0, 255] }
     }
 }
 
@@ -1275,6 +1277,7 @@ impl Config {
         s.sensitivity = clamp_to(s.sensitivity, &SONAR_SENSITIVITY);
         s.radius = clamp_to(s.radius, &SONAR_RADIUS);
         s.size = clamp_to(s.size, &SONAR_SIZE);
+        truncate_chars(&mut s.device, 256);
         for b in Bind::ALL {
             clamp_key(self.hotkey_mut(b));
         }
@@ -1565,7 +1568,7 @@ mod tests {
         assert_eq!(lens, before);
 
         let sonar = Sonar { sensitivity: *SONAR_SENSITIVITY.end(), radius: *SONAR_RADIUS.end(), size: *SONAR_SIZE.end(), ..Sonar::default() };
-        let mut cfg = Config { sonar, ..Config::default() };
+        let mut cfg = Config { sonar: sonar.clone(), ..Config::default() };
         cfg.sanitize();
         assert_eq!(cfg.sonar, sonar);
     }

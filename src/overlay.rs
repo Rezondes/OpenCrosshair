@@ -226,8 +226,9 @@ pub fn run(shared: Arc<Shared>) {
             cross = render_cross(&cfg, inverted, spread_drawn, anim_ms());
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
             // Dropping the listener ends the capture.
-            if cfg.sonar.enabled != listener.is_some() {
-                listener = cfg.sonar.enabled.then(|| Listener::start(cfg.sonar.sensitivity));
+            if cfg.sonar.enabled != listener.is_some() || listener.as_ref().is_some_and(|l| l.device != cfg.sonar.device) {
+                drop(listener.take()); // the old capture stops before the new one starts
+                listener = cfg.sonar.enabled.then(|| Listener::start(cfg.sonar.sensitivity, cfg.sonar.device.clone()));
             }
             if let Some(l) = &listener {
                 l.set_sensitivity(cfg.sonar.sensitivity);
