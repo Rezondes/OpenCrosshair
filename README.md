@@ -12,11 +12,11 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
 - Three lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
-  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification
+  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp)
   - Color inversion
   - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten, color vision aids, Highlight red) plus auto contrast, contrast, brightness, mid tones, saturation, sharpness, a color vision aid (protan, deutan, tritan) and a hue highlight that keeps one hue vivid and grays out the rest
 - Lenses fade in and out (0 to 300 ms, 80 ms by default)
-- A profile can keep its own lens look (shapes, sizes, magnification, filter); the lens keys stay the same for all profiles
+- A profile can keep its own lens look (shapes, sizes, magnification, smoothing, filter); the lens keys stay the same for all profiles
 - HDR desktops work too: the lenses show them as on an SDR screen
 - The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two
 - The lenses run on the GPU (Desktop Duplication, a Direct3D 11 shader, DirectComposition); where that is unavailable they fall back to the CPU

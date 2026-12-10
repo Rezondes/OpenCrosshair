@@ -1,7 +1,7 @@
 //! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general.
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensShape};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensShape, Smoothing};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -293,6 +293,24 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
         if zoom {
             ui.label(t("Magnification", "Vergrößerung"));
             ui.add(egui::Slider::new(&mut lens.factor, config::ZOOM_FACTOR).suffix("x").step_by(0.25));
+            ui.end_row();
+            ui.label(t("Smoothing", "Glättung"));
+            let modes = [
+                (Smoothing::Off, t("Off (sharp pixels)", "Aus (scharfe Pixel)")),
+                (Smoothing::SharpBilinear, t("Sharp bilinear", "Sharp bilinear")),
+                (Smoothing::Bilinear, t("Bilinear", "Bilinear")),
+                (Smoothing::Bicubic, t("Bicubic", "Bicubic")),
+                (Smoothing::Fxaa, t("FXAA", "FXAA")),
+            ];
+            let current = modes.iter().find(|(m, _)| *m == lens.smoothing).map_or("", |(_, l)| l);
+            egui::ComboBox::from_id_salt((id, "smoothing")).selected_text(current).show_ui(ui, |ui| {
+                for (m, label) in modes {
+                    ui.selectable_value(&mut lens.smoothing, m, label);
+                }
+            }).response.on_hover_text(t(
+                "Sharp bilinear keeps the pixel blocks and only softens their edges. Bilinear and bicubic blend the pixels smoothly, bicubic stays crisper. FXAA smooths the stair steps of the blocks. The crosshair in the lens stays sharp.",
+                "Sharp bilinear behält die Pixelblöcke und glättet nur ihre Kanten. Bilinear und Bicubic verwischen die Pixel weich, Bicubic bleibt schärfer. FXAA glättet die Treppenstufen der Blöcke. Das Crosshair in der Lupe bleibt scharf.",
+            ));
             ui.end_row();
         }
         slider(ui, t("Border", "Rand"), &mut lens.border, config::LENS_BORDER);

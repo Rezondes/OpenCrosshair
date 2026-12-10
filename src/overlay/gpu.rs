@@ -28,7 +28,7 @@ cbuffer P : register(b0) {
     float2 srcSize; float2 crossSize;
     float factor; float crossExt; float levelsLo; float levelsHi;
     float contrast; float brightness; float gamma; float saturation;
-    float sharpness; float hdrWhite; float opacity; float pad; // hdrWhite: SDR white in scRGB units, 0 for SDR
+    float sharpness; float hdrWhite; float opacity; float smoothing; // hdrWhite: SDR white in scRGB units, 0 for SDR; smoothing: config::Smoothing in order
     float4 lens[3];   // zoom, invert, filter: shape (0 off, 1 circle, 2 rect), half width, half height, border
     float4 border[3]; // premultiplied border colors
     float4 vision[3]; // daltonization matrix rows
@@ -87,6 +87,52 @@ float3 sharpen(float3 c, float2 s) {
     return saturate(c + (c - blur / 9) * sharpness);
 }
 float4 over(float4 dst, float4 src) { return src + dst * (1 - src.a); }
+// Zoom smoothing. Positions are in screen pixels from the center, a whole number at a pixel center.
+float3 bilinear(float2 p, bool sharp) {
+    float2 b = floor(p), t = p - b;
+    // Sharp bilinear: a block stays flat and only blends over one output pixel at its edge.
+    if (sharp) t = saturate((t - 0.5) * factor + 0.5);
+    return lerp(lerp(load(b), load(b + float2(1, 0)), t.x), lerp(load(b + float2(0, 1)), load(b + 1), t.x), t.y);
+}
+float4 catmullRom(float t) {
+    return float4(t * (-0.5 + t * (1 - 0.5 * t)), 1 + t * t * (-2.5 + 1.5 * t), t * (0.5 + t * (2 - 1.5 * t)), t * t * (-0.5 + 0.5 * t));
+}
+float3 bicubic(float2 p) {
+    float2 b = floor(p), t = p - b;
+    float4 wx = catmullRom(t.x), wy = catmullRom(t.y);
+    float3 c = 0;
+    [unroll] for (int y = 0; y < 4; y++)
+        [unroll] for (int x = 0; x < 4; x++)
+            c += wx[x] * wy[y] * load(b + float2(x - 1, y - 1));
+    return saturate(c);
+}
+// The zoom's pixel blocks at an output offset between output pixels, bilinear over them.
+float3 blocks(float2 q) {
+    float2 b = floor(q), t = q - b;
+    return lerp(lerp(load(zoomed(b)), load(zoomed(b + float2(1, 0))), t.x), lerp(load(zoomed(b + float2(0, 1))), load(zoomed(b + 1)), t.x), t.y);
+}
+// FXAA (the compact variant by Timothy Lottes) over the pixel blocks at output offset d.
+float3 fxaa(float2 d) {
+    float nw = dot(load(zoomed(d + float2(-1, -1))), LUMA), ne = dot(load(zoomed(d + float2(1, -1))), LUMA);
+    float sw = dot(load(zoomed(d + float2(-1, 1))), LUMA), se = dot(load(zoomed(d + float2(1, 1))), LUMA);
+    float m = dot(load(zoomed(d)), LUMA);
+    float lo = min(m, min(min(nw, ne), min(sw, se))), hi = max(m, max(max(nw, ne), max(sw, se)));
+    // Along the edge: across the luma gradient.
+    float2 dir = float2((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+    float reduce = max((nw + ne + sw + se) * (0.25 / 8), 1.0 / 128);
+    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8, 8);
+    float3 a = 0.5 * (blocks(d + dir * (1.0 / 3 - 0.5)) + blocks(d + dir * (2.0 / 3 - 0.5)));
+    float3 b = a * 0.5 + 0.25 * (blocks(d - dir * 0.5) + blocks(d + dir * 0.5));
+    float lb = dot(b, LUMA);
+    return lb < lo || lb > hi ? a : b;
+}
+// Screen color in the zoom lens at output offset d; s is the screen pixel nearest to it.
+float3 zoomColor(float2 d, float2 s) {
+    if (smoothing < 0.5) return load(s);
+    if (smoothing < 2.5) return bilinear(d / factor, smoothing < 1.5);
+    if (smoothing < 3.5) return bicubic(d / factor);
+    return fxaa(d);
+}
 
 float4 ps(float4 pos : SV_Position) : SV_Target {
     float2 d = floor(pos.xy) - outHalf;
@@ -96,7 +142,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     bool inFilter = inside(lens[2], s);
     float4 px = 0;
     if (inZoom || inInvert || inFilter) {
-        float3 c = load(s);
+        float3 c = inZoom ? zoomColor(d, s) : load(s);
         if (inFilter) {
             if (sharpness > 0) c = sharpen(c, s);
             c = grade(c);
@@ -149,7 +195,7 @@ struct Constants {
     sharpness: f32,
     hdr_white: f32,
     opacity: f32,
-    pad: f32,
+    smoothing: f32,
     lens: [[f32; 4]; 3],
     border: [[f32; 4]; 3],
     vision: [[f32; 4]; 3],
@@ -175,6 +221,7 @@ impl Constants {
             saturation: g.saturation,
             sharpness: g.sharpness,
             opacity: p.opacity,
+            smoothing: p.zoom.map_or(0.0, |z| z.smoothing as u8 as f32),
             highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
             ..Default::default()
         };
@@ -663,7 +710,7 @@ impl GpuLens {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensShape};
+    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensShape, Smoothing};
     use crate::render;
 
     /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
@@ -719,6 +766,23 @@ mod tests {
         assert_eq!(at(-10), 60, "flat area unchanged");
         assert!(at(1) > 180, "bright side of the edge gets brighter: {}", at(1));
         assert!(at(0) < 60, "dark side of the edge gets darker: {}", at(0));
+    }
+
+    #[test]
+    fn zoom_smoothing_blends_a_diagonal_edge_only_when_on() {
+        // Black below the diagonal, white above it.
+        let blended = |smoothing| {
+            let zoom = Lens { radius: 60, border: 0, factor: 4.0, smoothing, ..Lens::default() };
+            let p = Pipeline { zoom: Some(&zoom), invert: None, filter: None, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 };
+            let sizes = p.sizes((1280, 720));
+            let (cw, ch) = sizes.cap;
+            let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw > i / cw { [255u8; 4] } else { [0, 0, 0, 255] }).collect();
+            gpu_lenses(&cap, sizes.cap, &p, sizes, None, 0.0).chunks(4).filter(|px| px[3] == 255 && px[0] != 0 && px[0] != 255).count()
+        };
+        assert_eq!(blended(Smoothing::Off), 0, "off: only sharp pixel blocks");
+        for s in [Smoothing::SharpBilinear, Smoothing::Bilinear, Smoothing::Bicubic, Smoothing::Fxaa] {
+            assert!(blended(s) > 20, "{s:?} blends the edge: {}", blended(s));
+        }
     }
 
     /// Runs the real path on this machine's desktop without ever showing the window.

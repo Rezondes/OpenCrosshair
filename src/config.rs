@@ -310,6 +310,22 @@ pub enum LensShape {
     Rect,
 }
 
+/// How the zoom lens fills the pixels between screen pixels. Only the GPU path
+/// smooths; the CPU fallback always shows sharp pixel blocks.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum Smoothing {
+    /// Sharp pixel blocks (nearest neighbour).
+    #[default]
+    Off,
+    /// Pixel blocks with soft edges between them.
+    SharpBilinear,
+    Bilinear,
+    /// Catmull-Rom, softer than none but crisper than bilinear.
+    Bicubic,
+    /// Pixel blocks, with FXAA smoothing their stair steps.
+    Fxaa,
+}
+
 /// Zoom, color inversion or filter lens around the screen center.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -322,6 +338,8 @@ pub struct Lens {
     pub half_height: u32,
     /// Magnification; only the zoom lens uses it.
     pub factor: f32,
+    /// Only the zoom lens uses it.
+    pub smoothing: Smoothing,
     pub border: u32,
     pub border_color: Rgba,
     pub mode: KeyMode,
@@ -336,6 +354,7 @@ impl Default for Lens {
             half_width: 240,
             half_height: 135,
             factor: 3.0,
+            smoothing: Smoothing::Off,
             border: 2,
             border_color: [255, 255, 255, 200],
             mode: KeyMode::Hold,
