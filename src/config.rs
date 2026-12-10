@@ -41,6 +41,7 @@ pub const BRIGHTNESS: RangeInclusive<f32> = -0.5..=0.5;
 pub const GAMMA: RangeInclusive<f32> = 0.3..=3.0;
 pub const SATURATION: RangeInclusive<f32> = 0.0..=3.0;
 pub const SHARPNESS: RangeInclusive<f32> = 0.0..=3.0;
+pub const HIGHLIGHT_WIDTH: RangeInclusive<f32> = 10.0..=120.0;
 
 fn clamp_to<T: PartialOrd + Copy>(v: T, r: &RangeInclusive<T>) -> T {
     if v < *r.start() {
@@ -336,6 +337,20 @@ impl Default for Lens {
     }
 }
 
+/// Color vision deficiency the filter corrects for (daltonization): colors the
+/// viewer confuses are shifted toward ones they tell apart.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum ColorVision {
+    #[default]
+    Normal,
+    /// Red-weak or red-blind.
+    Protan,
+    /// Green-weak or green-blind, the most common.
+    Deutan,
+    /// Blue-yellow.
+    Tritan,
+}
+
 /// Color adjustments of the filter lens. Applied in field order; neutral values
 /// change nothing. `auto_levels` stretches the 1st to 99th brightness percentile
 /// of the lens area to full range.
@@ -350,13 +365,32 @@ pub struct ColorGrade {
     pub saturation: f32,
     /// Unsharp mask strength; GPU path only.
     pub sharpness: f32,
+    pub color_vision: ColorVision,
+    /// Keeps colors near `highlight_hue` vivid and grays out the rest.
+    pub highlight: bool,
+    /// Hue in degrees: 0 red, 120 green, 240 blue.
+    pub highlight_hue: f32,
+    /// Hue range in degrees that stays vivid; it fades out over the same range again.
+    pub highlight_width: f32,
 }
 
 impl ColorGrade {
-    pub const NEUTRAL: Self = Self { auto_levels: false, contrast: 1.0, brightness: 0.0, gamma: 1.0, saturation: 1.0, sharpness: 0.0 };
+    pub const NEUTRAL: Self = Self {
+        auto_levels: false,
+        contrast: 1.0,
+        brightness: 0.0,
+        gamma: 1.0,
+        saturation: 1.0,
+        sharpness: 0.0,
+        color_vision: ColorVision::Normal,
+        highlight: false,
+        highlight_hue: 0.0,
+        highlight_width: 40.0,
+    };
 
     /// The tested looks, as (English name, German name, grade).
-    pub fn presets() -> [(&'static str, &'static str, Self); 6] {
+    pub fn presets() -> [(&'static str, &'static str, Self); 10] {
+        let vision = |color_vision| Self { color_vision, ..Self::NEUTRAL };
         let auto = Self { auto_levels: true, ..Self::NEUTRAL };
         let fog = Self { gamma: 0.85, saturation: 1.5, ..auto };
         let dehaze = Self { gamma: 1.35, saturation: 1.3, ..auto };
@@ -367,6 +401,10 @@ impl ColorGrade {
             ("Dehaze", "Dunst weg", dehaze),
             ("Dehaze + sharpen", "Dunst weg + Schärfe", Self { sharpness: 1.2, ..dehaze }),
             ("Brighten", "Aufhellen", Self { gamma: 0.6, brightness: 0.05, ..Self::NEUTRAL }),
+            ("Red-green aid (protan)", "Rot-Grün-Hilfe (Protan)", vision(ColorVision::Protan)),
+            ("Red-green aid (deutan)", "Rot-Grün-Hilfe (Deutan)", vision(ColorVision::Deutan)),
+            ("Blue-yellow aid (tritan)", "Blau-Gelb-Hilfe (Tritan)", vision(ColorVision::Tritan)),
+            ("Highlight red", "Rot hervorheben", Self { highlight: true, ..Self::NEUTRAL }),
         ]
     }
 
@@ -377,6 +415,8 @@ impl ColorGrade {
         self.gamma = fix(self.gamma, &GAMMA, 1.0);
         self.saturation = fix(self.saturation, &SATURATION, 1.0);
         self.sharpness = fix(self.sharpness, &SHARPNESS, 0.0);
+        self.highlight_hue = if self.highlight_hue.is_finite() { self.highlight_hue.rem_euclid(360.0) } else { 0.0 };
+        self.highlight_width = fix(self.highlight_width, &HIGHLIGHT_WIDTH, 40.0);
     }
 }
 

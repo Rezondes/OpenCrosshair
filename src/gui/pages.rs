@@ -1,7 +1,7 @@
 //! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general.
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, ColorGrade, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensShape};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensShape};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -284,20 +284,51 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
                 }
             });
             ui.add_space(theme::SP_2);
-            theme::form_grid("grade").show(ui, |ui| {
-                ui.label(t("Auto contrast", "Auto-Kontrast"));
-                ui.checkbox(&mut g.auto_levels, t("stretch to full range", "auf vollen Umfang strecken"));
+            theme::form_grid("vision").show(ui, |ui| {
+                ui.label(t("Color vision aid", "Farbsehhilfe"));
+                ui.horizontal(|ui| {
+                    for (v, en, de) in [
+                        (ColorVision::Normal, "Off", "Aus"),
+                        (ColorVision::Protan, "Protan", "Protan"),
+                        (ColorVision::Deutan, "Deutan", "Deutan"),
+                        (ColorVision::Tritan, "Tritan", "Tritan"),
+                    ] {
+                        ui.selectable_value(&mut g.color_vision, v, t(en, de));
+                    }
+                });
                 ui.end_row();
-                let mut fine = |label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
-                    ui.label(label);
-                    ui.add(egui::Slider::new(v, range).step_by(0.05));
+                ui.label(t("Highlight a hue", "Farbton hervorheben"));
+                ui.checkbox(&mut g.highlight, t("the rest turns gray", "der Rest wird grau"));
+                ui.end_row();
+                if g.highlight {
+                    ui.label(t("Hue", "Farbton"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut g.highlight_hue, 0.0..=359.0).suffix("°").step_by(1.0));
+                        let (dot, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 7.0, egui::ecolor::Hsva::new(g.highlight_hue / 360.0, 1.0, 1.0, 1.0));
+                    });
                     ui.end_row();
-                };
-                fine(t("Contrast", "Kontrast"), &mut g.contrast, config::CONTRAST);
-                fine(t("Brightness", "Helligkeit"), &mut g.brightness, config::BRIGHTNESS);
-                fine(t("Mid tones (gamma)", "Mitten (Gamma)"), &mut g.gamma, config::GAMMA);
-                fine(t("Saturation", "Sättigung"), &mut g.saturation, config::SATURATION);
-                fine(t("Sharpness", "Schärfe"), &mut g.sharpness, config::SHARPNESS);
+                    ui.label(t("Range", "Bereich"));
+                    ui.add(egui::Slider::new(&mut g.highlight_width, config::HIGHLIGHT_WIDTH).suffix("°").step_by(1.0));
+                    ui.end_row();
+                }
+            });
+            egui::CollapsingHeader::new(t("Fine tuning", "Feinabstimmung")).id_salt("grade_fine").show(ui, |ui| {
+                theme::form_grid("grade").show(ui, |ui| {
+                    ui.label(t("Auto contrast", "Auto-Kontrast"));
+                    ui.checkbox(&mut g.auto_levels, t("stretch to full range", "auf vollen Umfang strecken"));
+                    ui.end_row();
+                    let mut fine = |label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
+                        ui.label(label);
+                        ui.add(egui::Slider::new(v, range).step_by(0.05));
+                        ui.end_row();
+                    };
+                    fine(t("Contrast", "Kontrast"), &mut g.contrast, config::CONTRAST);
+                    fine(t("Brightness", "Helligkeit"), &mut g.brightness, config::BRIGHTNESS);
+                    fine(t("Mid tones (gamma)", "Mitten (Gamma)"), &mut g.gamma, config::GAMMA);
+                    fine(t("Saturation", "Sättigung"), &mut g.saturation, config::SATURATION);
+                    fine(t("Sharpness", "Schärfe"), &mut g.sharpness, config::SHARPNESS);
+                });
             });
             hint(ui, t(
                 "Sharpness needs the GPU path; on the CPU fallback (Remote Desktop) it has no effect. Some games and leagues forbid such filters.",

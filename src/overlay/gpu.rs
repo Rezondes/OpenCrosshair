@@ -31,6 +31,8 @@ cbuffer P : register(b0) {
     float sharpness; float hdrWhite; float2 pad; // hdrWhite: SDR white in scRGB units, 0 for SDR
     float4 lens[3];   // zoom, invert, filter: shape (0 off, 1 circle, 2 rect), half width, half height, border
     float4 border[3]; // premultiplied border colors
+    float4 vision[3]; // daltonization matrix rows
+    float4 highlight; // on, hue, width
 };
 static const float3 LUMA = float3(0.299, 0.587, 0.114);
 // The CPU twin adds the same nudge, so a quotient a hair below .5 rounds alike.
@@ -59,7 +61,23 @@ float3 grade(float3 c) {
     c = saturate((c - levelsLo) / (levelsHi - levelsLo));
     c = pow(saturate((c - 0.5) * contrast + 0.5 + brightness), gamma);
     float l = dot(c, LUMA);
-    return saturate(l + (c - l) * saturation);
+    c = saturate(l + (c - l) * saturation);
+    c = saturate(float3(dot(vision[0].xyz, c), dot(vision[1].xyz, c), dot(vision[2].xyz, c)));
+    if (highlight.x > 0.5) {
+        // render::hue and render::highlight_factor.
+        float mx = max(c.r, max(c.g, c.b)), d = mx - min(c.r, min(c.g, c.b));
+        float h = 0;
+        if (d > 0) {
+            h = mx == c.r ? (c.g - c.b) / d : mx == c.g ? (c.b - c.r) / d + 2 : (c.r - c.g) / d + 4;
+            h *= 60;
+            if (h < 0) h += 360;
+        }
+        float dh = abs(h - highlight.y);
+        float w = saturate((highlight.z - min(dh, 360 - dh)) / (highlight.z / 2));
+        l = dot(c, LUMA);
+        c = saturate(l + (c - l) * (0.15 + 1.45 * w));
+    }
+    return c;
 }
 float3 sharpen(float3 c, float2 s) {
     float3 blur = 0;
@@ -133,6 +151,8 @@ struct Constants {
     pad: [f32; 2],
     lens: [[f32; 4]; 3],
     border: [[f32; 4]; 3],
+    vision: [[f32; 4]; 3],
+    highlight: [f32; 4],
 }
 
 impl Constants {
@@ -153,8 +173,11 @@ impl Constants {
             gamma: g.gamma,
             saturation: g.saturation,
             sharpness: g.sharpness,
+            highlight: [g.highlight as u8 as f32, g.highlight_hue, g.highlight_width, 0.0],
             ..Default::default()
         };
+        let m = crate::render::vision_matrix(g.color_vision);
+        c.vision = m.map(|row| [row[0], row[1], row[2], 0.0]);
         for (i, lens) in [p.zoom, p.invert, p.filter].into_iter().enumerate() {
             if let Some(l) = lens {
                 let (w, h) = l.half();
@@ -730,7 +753,7 @@ mod tests {
         cfg.invert = Lens { shape: LensShape::Rect, half_width: 40, half_height: 25, border: 2, border_color: [255, 0, 0, 255], ..cfg.invert };
         cfg.filter = Lens { radius: 90, border: 1, ..cfg.filter };
         cfg.filter.shape = LensShape::Circle;
-        let grade = ColorGrade { auto_levels: true, contrast: 1.3, brightness: 0.05, gamma: 1.35, saturation: 1.4, sharpness: 0.0 };
+        let grade = ColorGrade { auto_levels: true, contrast: 1.3, brightness: 0.05, gamma: 1.35, saturation: 1.4, ..ColorGrade::NEUTRAL };
         let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), grade, levels: (0.1, 0.8) };
         let sizes = p.sizes((1280, 720));
         let (cw, ch) = sizes.cap;
@@ -744,6 +767,19 @@ mod tests {
             let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), hdr_white);
             let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(worst <= 2, "largest channel difference {worst} (HDR white {hdr_white})");
+        }
+        // Color vision aid and hue highlight, each on its own.
+        for grade in [
+            ColorGrade { color_vision: crate::config::ColorVision::Deutan, ..ColorGrade::NEUTRAL },
+            ColorGrade { highlight: true, highlight_hue: 200.0, highlight_width: 60.0, ..ColorGrade::NEUTRAL },
+        ] {
+            let p = Pipeline { grade, ..p };
+            let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
+            render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
+            let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross), 0.0);
+            let off = cpu.data().iter().zip(&gpu).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+            // A hue exactly between two channel maxima can fall either way; allow a handful.
+            assert!(off < cpu.data().len() / 1000, "{off} channels differ for {grade:?}");
         }
     }
 }

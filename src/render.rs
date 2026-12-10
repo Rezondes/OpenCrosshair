@@ -1,7 +1,7 @@
 //! CPU rendering of the crosshair and the zoom, inversion and filter lenses.
 //! Output is tiny-skia's premultiplied RGBA.
 
-use crate::config::{ColorGrade, Crosshair, DotShape, Lens, LensShape, Outline, Rgba};
+use crate::config::{ColorGrade, ColorVision, Crosshair, DotShape, Lens, LensShape, Outline, Rgba};
 use tiny_skia::{FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 fn paint(c: Rgba) -> Paint<'static> {
@@ -242,6 +242,56 @@ fn saturate(c: [f32; 3], s: f32) -> [f32; 3] {
     c.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
 }
 
+pub type Mat3 = [[f32; 3]; 3];
+const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Daltonization for `v`: the Machado et al. (2009) simulation at full severity
+/// tells what the viewer loses, and that difference is moved into channels they
+/// still see (Fidaner et al.): `I + shift * (I - simulation)`. Identity for normal vision.
+pub fn vision_matrix(v: ColorVision) -> Mat3 {
+    const RED_GREEN: Mat3 = [[0.0, 0.0, 0.0], [0.7, 1.0, 0.0], [0.7, 0.0, 1.0]];
+    const BLUE: Mat3 = [[1.0, 0.0, 0.7], [0.0, 1.0, 0.7], [0.0, 0.0, 0.0]];
+    let (sim, shift) = match v {
+        ColorVision::Normal => return IDENTITY,
+        ColorVision::Protan => ([[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]], RED_GREEN),
+        ColorVision::Deutan => ([[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]], RED_GREEN),
+        ColorVision::Tritan => ([[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]], BLUE),
+    };
+    std::array::from_fn(|r| std::array::from_fn(|c| IDENTITY[r][c] + (0..3).map(|k| shift[r][k] * (IDENTITY[k][c] - sim[k][c])).sum::<f32>()))
+}
+
+/// Hue in degrees (0 red, 120 green, 240 blue); 0 for grays.
+fn hue(c: [f32; 3]) -> f32 {
+    let (max, min) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let d = max - min;
+    if d <= 0.0 {
+        return 0.0;
+    }
+    let h = if max == c[0] {
+        (c[1] - c[2]) / d
+    } else if max == c[1] {
+        (c[2] - c[0]) / d + 2.0
+    } else {
+        (c[0] - c[1]) / d + 4.0
+    };
+    (h * 60.0).rem_euclid(360.0)
+}
+
+/// Saturation factor of the hue highlight: vivid within half `width` of `center`,
+/// fading to nearly gray at `width` away.
+fn highlight_factor(c: [f32; 3], center: f32, width: f32) -> f32 {
+    let d = (hue(c) - center).abs();
+    let w = ((width - d.min(360.0 - d)) / (width / 2.0)).clamp(0.0, 1.0);
+    0.15 + 1.45 * w
+}
+
+/// The filter's color grade of one pixel, as the shader's `grade` does it (minus sharpening).
+fn grade_pixel(rgb: [u8; 3], table: &[f32; 256], g: &ColorGrade, vision: &Mat3) -> [f32; 3] {
+    let c = saturate(rgb.map(|v| table[v as usize]), g.saturation);
+    let c: [f32; 3] = std::array::from_fn(|r| (vision[r][0] * c[0] + vision[r][1] * c[1] + vision[r][2] * c[2]).clamp(0.0, 1.0));
+    if g.highlight { saturate(c, highlight_factor(c, g.highlight_hue, g.highlight_width)) } else { c }
+}
+
 /// Premultiplied "over": `src` on top of `dst`.
 fn over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|i| src[i] + dst[i] * (1.0 - src[3]))
@@ -267,6 +317,7 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, 
     };
     let f = p.factor();
     let table = grade_table(&p.grade, p.levels);
+    let vision = vision_matrix(p.grade.color_vision);
     let cross = cross.filter(|_| p.zoom.is_some());
     let data = out.data_mut();
     for y in 0..h {
@@ -283,7 +334,7 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, 
                 let rgb = src(sx, sy);
                 let mut c = rgb.map(|v| v as f32 / 255.0);
                 if in_filter {
-                    c = saturate(rgb.map(|v| table[v as usize]), p.grade.saturation);
+                    c = grade_pixel(rgb, &table, &p.grade, &vision);
                 }
                 if in_invert {
                     c = c.map(|v| 1.0 - v);
@@ -533,6 +584,22 @@ mod tests {
         let (lo, hi) = levels(&mut samples);
         assert_eq!(((lo * 255.0).round(), (hi * 255.0).round()), (51.0, 149.0));
         assert_eq!(levels(&mut vec![80; 50]), (0.0, 1.0), "flat area is left alone");
+    }
+
+    #[test]
+    fn highlight_keeps_its_hue_and_grays_the_rest() {
+        let g = ColorGrade { highlight: true, ..ColorGrade::NEUTRAL }; // red, 40 degrees
+        let table = grade_table(&g, (0.0, 1.0));
+        let spread = |c: [f32; 3]| c.iter().cloned().fold(0.0, f32::max) - c.iter().cloned().fold(1.0, f32::min);
+        let red = grade_pixel([200, 40, 40], &table, &g, &IDENTITY);
+        let green = grade_pixel([40, 200, 40], &table, &g, &IDENTITY);
+        assert!(spread(red) > 0.7, "red stays vivid: {red:?}");
+        assert!(spread(green) < 0.15, "green turns nearly gray: {green:?}");
+        // The deutan aid pulls red and green apart in blue, which a deutan still sees.
+        let m = vision_matrix(ColorVision::Deutan);
+        let blue_of = |c: [u8; 3]| grade_pixel(c, &grade_table(&ColorGrade::NEUTRAL, (0.0, 1.0)), &ColorGrade::NEUTRAL, &m)[2];
+        assert!(blue_of([200, 40, 40]) - blue_of([40, 200, 40]) > 0.2);
+        assert_eq!(vision_matrix(ColorVision::Normal), IDENTITY);
     }
 
     #[test]
