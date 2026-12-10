@@ -1,0 +1,393 @@
+//! Sonar: which way loud sounds come from, guessed from the channel levels of what
+//! the PC plays. `Detector` and `Arcs` are pure; `Listener` feeds the detector from a
+//! WASAPI loopback capture of the default output device on its own thread, and only
+//! while it lives. Nothing is stored or sent anywhere.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+/// A loud sound from one direction.
+#[derive(Clone, Copy, Debug)]
+pub struct Event {
+    /// Degrees clockwise from straight ahead, -180..=180.
+    pub angle: f32,
+    /// 0.25..=1, by loudness.
+    pub strength: f32,
+}
+
+/// The speakers of `WAVEFORMATEXTENSIBLE::dwChannelMask`, bit by bit, as degrees
+/// clockwise from ahead. LFE and top center tell no direction.
+const SPEAKERS: [Option<f32>; 18] = [
+    Some(-30.0),  // front left
+    Some(30.0),   // front right
+    Some(0.0),    // front center
+    None,         // LFE
+    Some(-150.0), // back left
+    Some(150.0),  // back right
+    Some(-15.0),  // front left of center
+    Some(15.0),   // front right of center
+    Some(180.0),  // back center
+    Some(-90.0),  // side left
+    Some(90.0),   // side right
+    None,         // top center
+    Some(-30.0),  // top front left
+    Some(0.0),    // top front center
+    Some(30.0),   // top front right
+    Some(-150.0), // top back left
+    Some(180.0),  // top back center
+    Some(150.0),  // top back right
+];
+/// Back, side and top back speakers: only with one of these can front be told from back.
+const REAR: u32 = 0x10 | 0x20 | 0x100 | 0x200 | 0x400 | 0x8000 | 0x10000 | 0x20000;
+
+/// Direction of each channel as (right, ahead), `None` where a channel has none.
+/// Without rear speakers (stereo) a channel is only left or right.
+fn channel_dirs(channels: usize, mask: u32) -> Vec<Option<(f32, f32)>> {
+    // Some drivers leave the mask empty; then the usual layout for the channel count.
+    let mask = match (mask, channels) {
+        (0, 2) => 0x3,
+        (0, 4) => 0x33,
+        (0, 6) => 0x3F,
+        (0, 8) => 0x63F,
+        _ => mask,
+    };
+    let rear = mask & REAR != 0;
+    let mut dirs: Vec<_> = (0..SPEAKERS.len())
+        .filter(|b| mask & (1 << b) != 0)
+        .map(|b| {
+            let a = SPEAKERS[b]?.to_radians();
+            let (x, y) = (a.sin(), a.cos());
+            if rear { Some((x, y)) } else { (x.abs() > 0.1).then(|| (x.signum(), 0.0)) }
+        })
+        .collect();
+    dirs.resize(channels, None);
+    dirs
+}
+
+/// Energy is measured over blocks this long, in seconds.
+const BLOCK: f32 = 0.02;
+/// Below this mean square (-60 dBFS) a channel counts as silent.
+const FLOOR: f32 = 1e-6;
+/// The background level follows a louder sound this slowly, in seconds, so steady music
+/// or ambience stops counting within about a second; and a quieter one this fast, so
+/// soft sounds count again soon after a loud one.
+const RISE: f32 = 1.5;
+const FALL: f32 = 0.3;
+/// How lopsided a sound must be: centered sounds (your own steps and shots, most music)
+/// show nothing.
+const MIN_SPREAD: f32 = 0.3;
+
+/// Finds sudden loud sounds that come from one side.
+pub struct Detector {
+    dirs: Vec<Option<(f32, f32)>>,
+    block: usize,
+    sums: Vec<f32>,
+    frames: usize,
+    /// Slowly adapting mean square per channel; `None` until the first block.
+    background: Option<Vec<f32>>,
+}
+
+impl Detector {
+    pub fn new(channels: usize, mask: u32, rate: u32) -> Self {
+        let block = ((rate as f32 * BLOCK) as usize).max(1);
+        Self { dirs: channel_dirs(channels, mask), block, sums: vec![0.0; channels], frames: 0, background: None }
+    }
+
+    /// Takes interleaved samples and calls `hit` for every block that brings a sound
+    /// clearly above the background from one direction. `sensitivity` is 0..=1.
+    pub fn feed(&mut self, samples: &[f32], sensitivity: f32, mut hit: impl FnMut(Event)) {
+        for frame in samples.chunks_exact(self.sums.len().max(1)) {
+            self.sums.iter_mut().zip(frame).for_each(|(s, v)| *s += v * v);
+            self.frames += 1;
+            if self.frames == self.block
+                && let Some(e) = self.end_block(sensitivity)
+            {
+                hit(e);
+            }
+        }
+    }
+
+    fn end_block(&mut self, sensitivity: f32) -> Option<Event> {
+        let n = self.frames as f32;
+        let energy: Vec<f32> = self.sums.iter().map(|s| s / n).collect();
+        self.sums.fill(0.0);
+        self.frames = 0;
+        let Some(background) = &mut self.background else {
+            self.background = Some(energy);
+            return None;
+        };
+        // Clearly louder: 12 dB above the background at the lowest sensitivity, 3 dB at the highest.
+        let ratio = 10f32.powf((12.0 - 9.0 * sensitivity) / 10.0);
+        let (mut x, mut y, mut total) = (0.0, 0.0, 0.0);
+        for ((&e, b), dir) in energy.iter().zip(background.iter_mut()).zip(&self.dirs) {
+            let excess = if e > FLOOR { (e - ratio * *b).max(0.0) } else { 0.0 };
+            *b += (e - *b) * (BLOCK / if e > *b { RISE } else { FALL });
+            if let Some((dx, dy)) = dir {
+                (x, y, total) = (x + excess * dx, y + excess * dy, total + excess);
+            }
+        }
+        if total <= 0.0 || f32::hypot(x, y) < MIN_SPREAD * total {
+            return None;
+        }
+        // -50 dBFS or quieter shows faintly, -10 dBFS (a close shot) at full strength.
+        let db = 10.0 * total.log10();
+        Some(Event { angle: x.atan2(y).to_degrees(), strength: ((db + 50.0) / 40.0).clamp(0.25, 1.0) })
+    }
+}
+
+/// How long a lit arc takes to fade out, in seconds.
+const FADE: f32 = 0.8;
+/// Opacity steps; the overlay redraws only when an arc changes by one.
+const STEPS: f32 = 20.0;
+
+/// Eight arcs around the crosshair, the first straight ahead (up), then clockwise:
+/// strength and seconds since lit.
+#[derive(Default)]
+pub struct Arcs([(f32, f32); 8]);
+
+impl Arcs {
+    pub fn hit(&mut self, e: Event) {
+        let arc = &mut self.0[((e.angle / 45.0).round() as i32).rem_euclid(8) as usize];
+        if e.strength >= arc.0 * (1.0 - arc.1 / FADE) {
+            *arc = (e.strength, 0.0);
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.0.iter_mut().for_each(|a| a.1 = (a.1 + dt).min(FADE));
+    }
+
+    /// Opacity of each arc in steps of 1/20, 0 once faded.
+    pub fn alphas(&self) -> [f32; 8] {
+        self.0.map(|(s, age)| (s * (1.0 - age / FADE) * STEPS).ceil() / STEPS)
+    }
+}
+
+/// Listens to the default output device on its own thread while this lives.
+pub struct Listener {
+    /// Percent. The thread holds only a weak reference: dropping this stops it.
+    sensitivity: Arc<AtomicU32>,
+    pub events: Receiver<Event>,
+}
+
+impl Listener {
+    pub fn start(sensitivity: u32) -> Self {
+        let sensitivity = Arc::new(AtomicU32::new(sensitivity));
+        let (tx, events) = channel();
+        let alive = Arc::downgrade(&sensitivity);
+        std::thread::spawn(move || listen(alive, tx));
+        Self { sensitivity, events }
+    }
+
+    pub fn set_sensitivity(&self, percent: u32) {
+        self.sensitivity.store(percent, Ordering::Relaxed);
+    }
+}
+
+/// Runs until the `Listener` is dropped. No device, a failed capture or a lost device
+/// is logged and tried again a little later.
+fn listen(alive: Weak<AtomicU32>, tx: Sender<Event>) {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    while alive.strong_count() > 0 {
+        if let Err(e) = capture(&alive, &tx) {
+            eprintln!("sonar: {e}");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+    // Every COM object lived inside `capture`, so all are released by now.
+    if com.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// Loopback capture of the default output device into a detector, until the `Listener`
+/// is gone or another device becomes the default (then Ok, to reopen on that one).
+fn capture(alive: &Weak<AtomicU32>, tx: &Sender<Event>) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::E_FAIL;
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+    use windows::core::{Error, GUID};
+    // Local, so the feature lists stay short: WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_EXTENSIBLE
+    // and KSDATAFORMAT_SUBTYPE_IEEE_FLOAT.
+    const FLOAT: u16 = 3;
+    const EXTENSIBLE: u16 = 0xFFFE;
+    const FLOAT_SUBTYPE: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+    let id = |d: &IMMDevice| -> windows::core::Result<String> {
+        unsafe {
+            let p = d.GetId()?;
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            Ok(s)
+        }
+    };
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let device_id = id(&device)?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        // The format structs are packed: copy fields out, never borrow them.
+        let f = *format;
+        let (tag, channels, rate, bits) = (f.wFormatTag, f.nChannels as usize, f.nSamplesPerSec, f.wBitsPerSample);
+        let (sub, mask) = if tag == EXTENSIBLE && f.cbSize >= 22 {
+            let x = *(format as *const WAVEFORMATEXTENSIBLE);
+            ({ x.SubFormat }, x.dwChannelMask)
+        } else {
+            (GUID::zeroed(), 0)
+        };
+        // The shared mix format is 32-bit float on every current Windows.
+        let float = bits == 32 && (tag == FLOAT || sub == FLOAT_SUBTYPE);
+        let init = if float && channels > 0 {
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, format, None)
+        } else {
+            Err(Error::new(E_FAIL, format!("unsupported mix format {tag:#x} with {bits} bits")))
+        };
+        CoTaskMemFree(Some(format as *const _));
+        init?;
+        let packets: IAudioCaptureClient = client.GetService()?;
+        let mut detector = Detector::new(channels, mask, rate);
+        let mut zeros = Vec::new();
+        let mut checked = Instant::now();
+        client.Start()?;
+        let result = (|| -> windows::core::Result<()> {
+            loop {
+                let Some(sensitivity) = alive.upgrade() else { return Ok(()) };
+                let sensitivity = sensitivity.load(Ordering::Relaxed) as f32 / 100.0;
+                // Nothing arrives while nothing plays.
+                while packets.GetNextPacketSize()? > 0 {
+                    let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                    packets.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                    let n = frames as usize * channels;
+                    let samples = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                        zeros.resize(n, 0.0);
+                        &zeros[..n]
+                    } else {
+                        std::slice::from_raw_parts(data as *const f32, n)
+                    };
+                    detector.feed(samples, sensitivity, |e| {
+                        let _ = tx.send(e);
+                    });
+                    packets.ReleaseBuffer(frames)?;
+                }
+                if checked.elapsed() > Duration::from_secs(2) {
+                    checked = Instant::now();
+                    if id(&devices.GetDefaultAudioEndpoint(eRender, eConsole)?)? != device_id {
+                        return Ok(());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })();
+        let _ = client.Stop();
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48000;
+
+    /// `secs` of interleaved samples, channel `c` a sine of amplitude `amp[c]`.
+    fn tone(amp: &[f32], secs: f32) -> Vec<f32> {
+        let frames = (RATE as f32 * secs) as usize;
+        (0..frames).flat_map(|i| amp.iter().map(move |a| a * (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin())).collect()
+    }
+
+    /// Events from `parts` fed in order, each tagged with the part it came in.
+    fn events(channels: usize, mask: u32, parts: &[Vec<f32>]) -> Vec<(usize, Event)> {
+        let mut d = Detector::new(channels, mask, RATE);
+        let mut out = vec![];
+        for (i, p) in parts.iter().enumerate() {
+            d.feed(p, 0.5, |e| out.push((i, e)));
+        }
+        out
+    }
+
+    fn quiet(channels: usize) -> Vec<f32> {
+        tone(&vec![0.002; channels], 1.0)
+    }
+
+    #[test]
+    fn a_burst_on_one_side_of_stereo_points_there() {
+        for (amp, want) in [([0.5, 0.0], -90.0), ([0.0, 0.5], 90.0), ([0.5, 0.1], -90.0)] {
+            let hits = events(2, 0x3, &[quiet(2), tone(&amp, 0.05)]);
+            assert!(!hits.is_empty(), "{amp:?} is heard");
+            for (part, e) in hits {
+                assert_eq!(part, 1, "nothing during the quiet part");
+                assert!((e.angle - want).abs() < 1.0, "{amp:?} comes from {} degrees", e.angle);
+                assert!(e.strength > 0.5, "a loud burst is strong: {}", e.strength);
+            }
+        }
+    }
+
+    #[test]
+    fn a_centered_stereo_burst_shows_nothing() {
+        // Your own shots and steps: stereo cannot say whether they are ahead or behind.
+        assert!(events(2, 0x3, &[quiet(2), tone(&[0.5, 0.5], 0.05)]).is_empty());
+    }
+
+    #[test]
+    fn rear_channels_of_7_1_point_behind() {
+        // FL FR FC LFE BL BR SL SR
+        let rear = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0];
+        let hits = events(8, 0x63F, &[quiet(8), tone(&rear, 0.05)]);
+        assert!(!hits.is_empty());
+        assert!(hits.iter().all(|(_, e)| e.angle.abs() > 179.0), "{hits:?}");
+        let mut arcs = Arcs::default();
+        hits.iter().for_each(|(_, e)| arcs.hit(*e));
+        assert!(arcs.alphas()[4] > 0.5 && arcs.alphas().iter().filter(|&&a| a > 0.0).count() == 1, "only the arc below lights");
+        // The same layout without a mask, and the side pair of 5.1.
+        assert!(events(8, 0, &[quiet(8), tone(&rear, 0.05)]).iter().all(|(_, e)| e.angle.abs() > 179.0));
+        let side = [0.0, 0.0, 0.0, 0.0, 0.0, 0.5];
+        assert!(events(6, 0x60F, &[quiet(6), tone(&side, 0.05)]).iter().all(|(_, e)| (e.angle - 90.0).abs() < 1.0));
+    }
+
+    #[test]
+    fn a_steady_tone_stops_counting_once_adapted() {
+        let hits = events(2, 0x3, &[vec![0.0; 2 * RATE as usize], tone(&[0.3, 0.0], 1.0), tone(&[0.3, 0.0], 3.0)]);
+        assert!(hits.iter().any(|(p, _)| *p == 1), "the tone starting is a sound");
+        assert!(hits.iter().all(|(p, _)| *p == 1), "a tone going on is not: {} events later", hits.iter().filter(|(p, _)| *p == 2).count());
+    }
+
+    #[test]
+    fn arcs_fade_out_and_a_weaker_sound_does_not_dim_them() {
+        let mut arcs = Arcs::default();
+        assert_eq!(arcs.alphas(), [0.0; 8]);
+        arcs.hit(Event { angle: -90.0, strength: 1.0 });
+        arcs.tick(0.4);
+        arcs.hit(Event { angle: -95.0, strength: 0.3 });
+        assert_eq!(arcs.alphas()[6], 0.5, "left, half faded, not reset to the weak one");
+        arcs.tick(0.39);
+        assert!(arcs.alphas()[6] > 0.0);
+        arcs.tick(0.02);
+        assert_eq!(arcs.alphas(), [0.0; 8], "gone after 0.8 s");
+    }
+
+    /// Opens loopback on this machine's default output for about a second. Nothing may
+    /// play meanwhile, so it checks only that capture opens, runs and stops cleanly.
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn loopback_opens_runs_and_stops() {
+        let alive = Arc::new(AtomicU32::new(50));
+        let weak = Arc::downgrade(&alive);
+        let (tx, rx) = channel();
+        let t = std::thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).unwrap() };
+            let r = capture(&weak, &tx);
+            unsafe { CoUninitialize() };
+            r
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let stopped = Instant::now();
+        drop(alive);
+        t.join().unwrap().expect("loopback capture");
+        println!("stopped after {:?}, {} events", stopped.elapsed(), rx.try_iter().count());
+        assert!(stopped.elapsed() < Duration::from_millis(500));
+    }
+}

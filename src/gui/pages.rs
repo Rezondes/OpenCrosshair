@@ -1,4 +1,4 @@
-//! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general.
+//! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general (with the sonar).
 
 use super::{App, card_full, color, slider};
 use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, Smoothing};
@@ -248,6 +248,33 @@ impl App {
             });
             ui.end_row();
         });
+        });
+        card_full(ui, |ui| {
+            let s = &mut cfg.sonar;
+            ui.checkbox(&mut s.enabled, theme::section_title(t("Sonar", "Sonar")));
+            hint(ui, t(
+                "Arcs around the crosshair light up toward loud sounds, such as steps and shots.",
+                "Bögen um das Crosshair leuchten in Richtung lauter Geräusche auf, etwa Schritte und Schüsse.",
+            ));
+            if s.enabled {
+                ui.colored_label(theme::DANGER, t(
+                    "Listens to what this PC plays, only here and only while on. The direction is a guess from the speaker channels (stereo: left or right only), and any loud sound counts. Some games and anti-cheat systems may treat such aids as unfair; check their rules first.",
+                    "Hört mit, was dieser PC abspielt, nur hier und nur solange es an ist. Die Richtung ist aus den Lautsprecherkanälen geschätzt (Stereo: nur links oder rechts), und jedes laute Geräusch zählt. Manche Spiele und Anti-Cheat-Systeme können solche Hilfen als unfair werten; prüfe vorher ihre Regeln.",
+                ));
+                ui.add_space(theme::SP_1);
+                theme::form_grid("sonar").show(ui, |ui| {
+                    ui.label(t("Sensitivity", "Empfindlichkeit"));
+                    ui.add(egui::Slider::new(&mut s.sensitivity, config::SONAR_SENSITIVITY).suffix(" %"));
+                    ui.end_row();
+                    ui.label(t("Distance from the center", "Abstand zur Mitte"));
+                    ui.add(egui::Slider::new(&mut s.radius, config::SONAR_RADIUS).suffix(" px"));
+                    ui.end_row();
+                    ui.label(t("Thickness", "Dicke"));
+                    ui.add(egui::Slider::new(&mut s.size, config::SONAR_SIZE).suffix(" px"));
+                    ui.end_row();
+                    color(ui, t("Color", "Farbe"), &mut s.color);
+                });
+            }
         });
         ui.add_space(theme::SP_4);
         ui.horizontal(|ui| {

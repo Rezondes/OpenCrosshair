@@ -8,6 +8,7 @@ mod icon;
 mod input;
 mod overlay;
 mod render;
+mod sonar;
 mod state;
 mod system;
 mod theme;

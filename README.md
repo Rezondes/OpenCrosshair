@@ -24,6 +24,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two
 - The lenses run on the GPU (Desktop Duplication, a Direct3D 11 shader, DirectComposition); where that is unavailable they fall back to the CPU
 - While the "Lenses" tab is open, every lens shape is outlined on the screen
+- Sonar (off by default, General page): arcs around the crosshair light up toward sudden loud sounds such as steps and shots and fade out within about a second, brighter for louder sounds; sensitivity, distance from the center, thickness and color are settable. With a 5.1 or 7.1 output it tells front from back, with stereo only left from right. Sounds from the middle (your own steps and shots, most music) show nothing
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)
 - Start with Windows (starts hidden in the tray)
@@ -39,7 +40,7 @@ cargo build --release
 .\target\release\opencrosshair.exe
 ```
 
-Tests: `cargo test`. `cargo test -- --ignored` also runs a test that briefly writes and removes the real autostart registry entry.
+Tests: `cargo test`. `cargo test -- --ignored` also runs a test that briefly writes and removes the real autostart registry entry, and one that captures the default audio output for about a second.
 
 The build draws the app icon (`src/icon.rs`) and embeds it with version info into the exe. This needs `rc.exe` from the Windows SDK, which comes with the Visual Studio C++ build tools.
 
@@ -81,6 +82,7 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 - The update check, when on, sends a plain request to `api.github.com` at startup and nothing else.
 - The lenses normally run on the GPU at up to the monitor refresh rate, at any size. They redraw only when the screen under a lens changes (with the motion highlight on, when anything on the monitor changes); during a game that is every frame, which costs roughly 10 to 20 % of one CPU core (mostly the graphics driver), whatever the lens size. Without Desktop Duplication (Remote Desktop, a rotated monitor, some laptops with two GPUs) they fall back to GDI capture and CPU rendering: about 15 % of one CPU core for a mid-sized lens, while a lens filling a 1440p monitor takes about 50 ms per frame (20 fps). The filter's sharpness, outlines and motion highlight have no effect there. A zoom in a corner together with the inversion or filter makes one lens window reaching from the center to that corner, which costs the CPU fallback more.
 - Started with `--minimized`, the settings window shows for a single frame before it hides.
+- Sonar reads the system audio output (loopback capture of the default playback device) on this PC only, and only while it is on; nothing is stored or sent. It only estimates the direction from the channel levels: stereo gives left or right only, front and back need the output set to 5.1 or 7.1 in Windows (headphones and spatial sound usually deliver stereo). It cannot tell footsteps from other sounds: any sudden loud sound off to one side lights up, while a steady sound fades into the background within about a second. The arcs are hidden from capture whenever the crosshair is. Without an output device, or when capture fails, it shows nothing and tries again every few seconds; a new default output device is picked up within about two seconds. Some games and anti-cheat systems may consider such an aid unfair.
 - Some games and anti-cheat systems forbid overlays, zoom tools or visibility filters (like ReShade filters), and may treat a motion highlight as unfair. Check the rules of the game and league before using them.
 
 ## Layout
@@ -90,9 +92,10 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/main.rs` | Startup, single instance, settings window launch |
 | `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
 | `src/cs_code.rs` | Counter-Strike crosshair code decoder and its mapping onto a crosshair |
-| `src/render.rs` | Crosshair, image and CPU lens rendering (tiny-skia), lens shapes and sizes |
+| `src/render.rs` | Crosshair, image, sonar arc and CPU lens rendering (tiny-skia), lens shapes and sizes |
+| `src/sonar.rs` | Sonar: loud sound direction from the channel levels, arc fading, WASAPI loopback capture thread |
 | `src/state.rs` | State shared by overlay, settings window and tray (config, runtime flags) |
-| `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, autosave |
+| `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, sonar arcs, autosave |
 | `src/overlay/win.rs` | Win32 and GDI plumbing: layered windows, bitmaps, CPU-path screen capture |
 | `src/overlay/gpu.rs` | GPU lens path: Desktop Duplication, lens shader, DirectComposition window |
 | `src/tray.rs` | Tray icon and its menu |

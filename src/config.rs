@@ -51,6 +51,10 @@ pub const SHARPNESS: RangeInclusive<f32> = 0.0..=3.0;
 pub const EDGES: RangeInclusive<f32> = 0.0..=1.0;
 pub const HIGHLIGHT_WIDTH: RangeInclusive<f32> = 10.0..=120.0;
 pub const LENS_FADE_MS: RangeInclusive<u32> = 0..=300;
+/// Sonar, in percent and pixels. Kept small, since the arcs redraw while they fade.
+pub const SONAR_SENSITIVITY: RangeInclusive<u32> = 1..=100;
+pub const SONAR_RADIUS: RangeInclusive<u32> = 20..=300;
+pub const SONAR_SIZE: RangeInclusive<u32> = 2..=30;
 
 fn clamp_to<T: PartialOrd + Copy>(v: T, r: &RangeInclusive<T>) -> T {
     if v < *r.start() {
@@ -192,6 +196,27 @@ impl Spread {
 impl Default for Spread {
     fn default() -> Self {
         Self { enabled: false, amount: 6, on_move: true, on_fire: true }
+    }
+}
+
+/// Arcs around the crosshair that light up toward loud sounds (see `sonar.rs`).
+/// Global: it is about the audio, not the crosshair look.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Sonar {
+    pub enabled: bool,
+    /// Higher lights up on sounds closer to the background level.
+    pub sensitivity: u32,
+    /// From the crosshair center to the middle of the arcs.
+    pub radius: u32,
+    /// Arc thickness.
+    pub size: u32,
+    pub color: Rgba,
+}
+
+impl Default for Sonar {
+    fn default() -> Self {
+        Self { enabled: false, sensitivity: 50, radius: 60, size: 6, color: [255, 170, 0, 255] }
     }
 }
 
@@ -633,6 +658,7 @@ pub struct Config {
     pub only_in_games: bool,
     /// Show the profile name for a moment when a hotkey, the tray or a game switches profiles.
     pub profile_toast: bool,
+    pub sonar: Sonar,
     /// Monitor device name (`\\.\DISPLAY2`); empty = primary.
     pub monitor: String,
     pub language: Language,
@@ -655,6 +681,7 @@ impl Default for Config {
             hide_from_capture: false,
             only_in_games: false,
             profile_toast: true,
+            sonar: Sonar::default(),
             monitor: String::new(),
             language: Language::System,
         }
@@ -845,6 +872,10 @@ impl Config {
         self.filter.sanitize();
         self.grade.sanitize();
         self.lens_fade_ms = clamp_to(self.lens_fade_ms, &LENS_FADE_MS);
+        let s = &mut self.sonar;
+        s.sensitivity = clamp_to(s.sensitivity, &SONAR_SENSITIVITY);
+        s.radius = clamp_to(s.radius, &SONAR_RADIUS);
+        s.size = clamp_to(s.size, &SONAR_SIZE);
         for b in Bind::ALL {
             clamp_key(self.hotkey_mut(b));
         }
@@ -1122,6 +1153,11 @@ mod tests {
         let before = lens;
         lens.sanitize();
         assert_eq!(lens, before);
+
+        let sonar = Sonar { sensitivity: *SONAR_SENSITIVITY.end(), radius: *SONAR_RADIUS.end(), size: *SONAR_SIZE.end(), ..Sonar::default() };
+        let mut cfg = Config { sonar, ..Config::default() };
+        cfg.sanitize();
+        assert_eq!(cfg.sonar, sonar);
     }
 
     #[test]
@@ -1214,6 +1250,10 @@ mod tests {
         assert_eq!((cfg.zoom.position, cfg.zoom.margin), (LensPosition::Center, 20), "zoom over the center");
         assert_eq!(cfg.filter, Config::default().filter);
         assert_eq!(cfg.grade, ColorGrade::default());
+        assert_eq!(cfg.sonar, Sonar::default(), "written before the sonar: off");
+        let mut hostile: Config = serde_json::from_str(r#"{"sonar":{"enabled":true,"radius":99999,"size":0}}"#).unwrap();
+        hostile.sanitize();
+        assert_eq!((hostile.sonar.enabled, hostile.sonar.radius, hostile.sonar.size, hostile.sonar.sensitivity), (true, *SONAR_RADIUS.end(), *SONAR_SIZE.start(), 50));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::config::{self, Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State};
 use crate::render::{self, Pipeline};
+use crate::sonar::{Arcs, Listener};
 use crate::{system, tray};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -128,6 +129,12 @@ pub fn run(shared: Arc<Shared>) {
     let mut text = TextPainter::new();
     let mut toast: Option<(Pixmap, Instant)> = None;
     let mut toast_drawn: Option<f32> = None;
+    // Sonar arcs in their own window, so the zoom lens never magnifies them; hidden from
+    // capture whenever the crosshair is. The system audio is read only while it is on.
+    let mut sonar_win = LayeredWindow::new("OpenCrosshair sonar");
+    let mut listener: Option<Listener> = None;
+    let mut arcs = Arcs::default();
+    let mut arcs_drawn = None;
     tray::create(shared.clone());
     let mut capture = Capture::new();
     let mut keys = Keys::new();
@@ -214,6 +221,13 @@ pub fn run(shared: Arc<Shared>) {
             inverted &= cfg.crosshair().adaptive_color;
             cross = render_cross(&cfg, inverted, spread_drawn);
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
+            // Dropping the listener ends the capture.
+            if cfg.sonar.enabled != listener.is_some() {
+                listener = cfg.sonar.enabled.then(|| Listener::start(cfg.sonar.sensitivity));
+            }
+            if let Some(l) = &listener {
+                l.set_sensitivity(cfg.sonar.sensitivity);
+            }
             // A switch made in the settings window shows there already.
             if switched && cfg.profile_toast && !cfg.crosshair().name.is_empty() {
                 let height = (22 * unsafe { GetDpiForSystem() } / 96) as i32;
@@ -241,9 +255,12 @@ pub fn run(shared: Arc<Shared>) {
                 g.raise();
             }
             toast_win.raise();
+            sonar_win.raise();
             cross_win.raise();
         }
 
+        // The crosshair hotkey hides the sonar too, aiming does not.
+        let sonar_shown = visible && listener.is_some();
         // Aiming hides the crosshair, also the one inside the zoom lens; the lenses stay.
         let visible = visible && !(cfg.crosshair().hide_while_aiming && input::aiming());
         // "Only in games" still shows the crosshair while it is being edited.
@@ -312,12 +329,33 @@ pub fn run(shared: Arc<Shared>) {
             }
         }
 
+        // Redrawn only when an arc's opacity changes a step, hidden once all have faded.
+        if let Some(l) = &listener {
+            l.events.try_iter().for_each(|e| arcs.hit(e));
+        }
+        arcs.tick(dt);
+        let alphas = arcs.alphas();
+        let c = cfg.crosshair();
+        let around = (center.0 + c.offset_x, center.1 + c.offset_y);
+        if sonar_shown && allowed && alphas.iter().any(|&a| a > 0.0) {
+            if arcs_drawn != Some((alphas, seen_rev, around)) {
+                sonar_win.present(&render::sonar(&alphas, &cfg.sonar), around);
+                // Over a lens that came on meanwhile.
+                sonar_win.raise();
+                arcs_drawn = Some((alphas, seen_rev, around));
+            }
+        } else {
+            sonar_win.hide();
+            arcs_drawn = None;
+        }
+
         // Screen capture sees layered windows, so the lens would magnify our own crosshair.
         // Adaptive color measures the background, so the crosshair must not see itself either.
         let c = cfg.crosshair();
         let exclude = cfg.hide_from_capture || !pipeline.is_empty() || c.adaptive_color;
         if cross_excluded != Some(exclude) {
             cross_win.exclude_from_capture(exclude);
+            sonar_win.exclude_from_capture(exclude);
             cross_excluded = Some(exclude);
         } else if c.adaptive_color && visible && allowed && last_adapt.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
             last_adapt = Some(Instant::now());
