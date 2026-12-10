@@ -354,14 +354,11 @@ pub fn run(shared: Arc<Shared>) {
         // The settings window stops updating its state while hidden or minimized, so check here.
         let settings_shown = settings_hwnd != 0 && unsafe { IsWindowVisible(settings_hwnd as HWND) != 0 && IsIconic(settings_hwnd as HWND) == 0 };
         let game_check = last_game_check.is_none_or(|t| t.elapsed() > Duration::from_millis(250));
-        let (exe_changed, exe) = if game_check {
+        let mut exe_changed = false;
+        if game_check {
             last_game_check = Some(Instant::now());
             let exe = system::foreground_exe();
-            (exe != fg_exe, Some(exe))
-        } else {
-            (false, None)
-        };
-        if let Some(exe) = exe {
+            exe_changed = exe != fg_exe;
             fg_exe = exe;
         }
         // Only copies happen under the lock; rendering, disk and shell calls come after,
