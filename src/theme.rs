@@ -1,5 +1,5 @@
 //! Design tokens from DESIGN.md, the egui style built from them, and small
-//! widgets that only make sense with these tokens (icon buttons, cards, toast).
+//! widgets that only make sense with these tokens (buttons, cards, section titles).
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Frame, Margin, Response, RichText, Shadow, Stroke, TextStyle, Ui,

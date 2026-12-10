@@ -59,7 +59,7 @@ fn main() -> eframe::Result {
             .with_title(TITLE)
             .with_inner_size([1040.0, 700.0])
             .with_min_inner_size([860.0, 560.0])
-            // Own title bar in gui.rs; DWM still rounds the corners below.
+            // Own title bar in gui/chrome.rs; DWM still rounds the corners below.
             .with_decorations(false)
             .with_icon(eframe::egui::IconData { rgba: icon::rgba(icon_side), width: icon_side, height: icon_side }),
         ..Default::default()
