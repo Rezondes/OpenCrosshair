@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, CursorIcon, Id, Rect, RichText, Sense, Texture
 use std::time::{Duration, Instant};
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
-const PREVIEW_ZOOM_MAX: f32 = 4.0;
+const PREVIEW_ZOOM_MAX: u32 = 8;
 /// Width bounds of the parts panel and of the setup column.
 const PANEL_MIN: f32 = 340.0;
 const PANEL_MAX: f32 = 400.0;
@@ -17,7 +17,7 @@ const PANEL_MAX: f32 = 400.0;
 const STAGE_MIN: f32 = 360.0;
 /// Preview box bounds.
 const PREVIEW_MIN: f32 = 200.0;
-const PREVIEW_MAX: f32 = 640.0;
+const PREVIEW_MAX: f32 = 720.0;
 
 /// A part of the crosshair, as the segments of the parts panel name them.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,6 +56,15 @@ fn box_side(width: f32, height: f32, below: f32) -> f32 {
     (width - pad).min(height - below - pad).clamp(PREVIEW_MIN, PREVIEW_MAX)
 }
 
+/// The preview's magnification in a box `box_px` screen pixels wide, for a texture `side`
+/// pixels wide: `manual` when set, else the largest whole step at which all of it fits;
+/// and whether it is cut off.
+fn preview_zoom(box_px: f32, side: u32, manual: Option<u32>) -> (u32, bool) {
+    let fit = (box_px / side as f32).floor() as u32;
+    let zoom = manual.unwrap_or(fit).clamp(1, PREVIEW_ZOOM_MAX);
+    (zoom, zoom > fit)
+}
+
 impl App {
     /// Renders the preview texture of `c` anew when it or its animation time changed.
     fn update_preview(&mut self, ctx: &egui::Context, c: &Crosshair) {
@@ -83,7 +92,9 @@ impl App {
     }
 
     /// The stage: the crosshair on a backdrop in a square box as large as the column allows,
-    /// the backdrop and guide toggles and the magnification under it. It never scrolls.
+    /// the backdrop and guide toggles, play or pause and the magnification under it. The
+    /// mouse wheel over the box zooms in whole steps; a double-click goes back to auto. It
+    /// never scrolls.
     fn stage(&mut self, ui: &mut Ui, c: &Crosshair) {
         self.update_preview(ui.ctx(), c);
         let tex = self.preview.as_ref().expect("just rendered").2.clone();
@@ -102,17 +113,40 @@ impl App {
         let inner = ui.available_width() - 2.0 * theme::SP_3;
         theme::card().show(ui, |ui| {
             ui.set_width(inner);
-            let rect = ui.vertical_centered(|ui| ui.allocate_exact_size(vec2(box_side, box_side), Sense::hover()).0).inner;
+            let (rect, resp) = ui.vertical_centered(|ui| ui.allocate_exact_size(vec2(box_side, box_side), Sense::click())).inner;
+            // Texture side in pixels; odd, its middle pixel is the screen centre.
+            let side = tex.resolution()[0] as u32;
+            let ppp = ui.ctx().pixels_per_point();
+            if resp.hovered() {
+                let wheel_id = Id::unique("preview_wheel");
+                // Touchpads report points: about one notch per 40.
+                let notches = ui.data(|d| d.get_temp::<f32>(wheel_id)).unwrap_or(0.0)
+                    + ui.input(|i| {
+                        i.events
+                            .iter()
+                            .map(|e| match e {
+                                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => delta.y / 40.0,
+                                egui::Event::MouseWheel { delta, .. } => delta.y,
+                                _ => 0.0,
+                            })
+                            .sum::<f32>()
+                    });
+                let steps = notches.trunc();
+                ui.data_mut(|d| d.insert_temp(wheel_id, notches - steps));
+                if steps != 0.0 {
+                    let now = preview_zoom(box_side * ppp, side, self.preview_zoom).0;
+                    self.preview_zoom = Some((now as i32 + steps as i32).clamp(1, PREVIEW_ZOOM_MAX as i32) as u32);
+                }
+            }
+            if resp.double_clicked() {
+                self.preview_zoom = None;
+            }
+            resp.on_hover_text(t("Preview", "Vorschau"));
+            let (zoom, cropped) = preview_zoom(box_side * ppp, side, self.preview_zoom);
             let bg = theme::PREVIEW_BGS[self.preview_bg];
             let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(rect, theme::R_CONTROL, bg);
             // Scope glass: faint centre guides through the true centre (a pixel corner).
-            // Texture side in pixels; odd, its middle pixel is the screen centre.
-            let side = tex.resolution()[0];
-            // Whole steps keep every screen pixel a sharp block.
-            let ppp = ui.ctx().pixels_per_point();
-            let zoom = ((box_side * ppp) / side as f32).floor().clamp(1.0, PREVIEW_ZOOM_MAX);
-            let px = zoom / ppp;
             let center = rect.center();
             if self.center_guides {
                 // Lighter on dark backdrops, darker on the light one.
@@ -121,15 +155,41 @@ impl App {
                 painter.line_segment([egui::pos2(rect.left(), center.y), egui::pos2(rect.right(), center.y)], guide);
                 painter.line_segment([egui::pos2(center.x, rect.top()), egui::pos2(center.x, rect.bottom())], guide);
             }
-            // The middle pixel's top-left corner sits on the box centre.
-            let before_middle = (side / 2) as f32 * px;
-            let img_rect = Rect::from_min_size(center - vec2(before_middle, before_middle), vec2(side as f32 * px, side as f32 * px));
+            // Whole steps keep every screen pixel a sharp block. The middle pixel's top-left
+            // corner sits on the box centre.
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(tex.id(), img_rect, uv, Color32::WHITE);
+            let image_at = |center: egui::Pos2, px: f32| {
+                let before_middle = (side / 2) as f32 * px;
+                Rect::from_min_size(center - vec2(before_middle, before_middle), vec2(side as f32 * px, side as f32 * px))
+            };
+            painter.image(tex.id(), image_at(center, zoom as f32 / ppp), uv, Color32::WHITE);
+            if zoom > 1 {
+                // The crosshair at its true size, one pixel on one screen pixel, in a plate
+                // at the bottom left; a big one shows its middle.
+                let label = painter.layout_no_wrap("1:1".into(), egui::FontId::proportional(theme::SIZE_SMALL), theme::TEXT_MUTED);
+                let shown = (side as f32 / ppp).min((box_side / 4.0).floor());
+                let size = vec2(3.0 * theme::SP_1 + label.size().x + shown, 2.0 * theme::SP_1 + shown.max(label.size().y));
+                let plate = Rect::from_min_size(egui::pos2(rect.left() + theme::SP_2, rect.bottom() - theme::SP_2 - size.y), size);
+                painter.rect_filled(plate, theme::R_CONTROL, theme::RAISED);
+                painter.galley(egui::pos2(plate.left() + theme::SP_1, plate.center().y - label.size().y / 2.0), label, theme::TEXT_MUTED);
+                let area = Rect::from_center_size(egui::pos2(plate.right() - theme::SP_1 - shown / 2.0, plate.center().y), vec2(shown, shown));
+                painter.rect_filled(area, 0, bg);
+                // On a whole screen pixel, so every pixel stays one.
+                let middle = (area.center().to_vec2() * ppp).round() / ppp;
+                painter.with_clip_rect(area).image(tex.id(), image_at(middle.to_pos2(), 1.0 / ppp), uv, Color32::WHITE);
+                ui.interact(plate, Id::unique("preview_true_size"), Sense::hover()).on_hover_text(t("True size", "Echte Größe"));
+            }
+            let readout = match (cropped, self.preview_zoom) {
+                (true, _) => format!("{zoom}x \u{b7} {}", t("cropped", "beschnitten")),
+                (false, None) => format!("{zoom}x \u{b7} auto"),
+                (false, Some(_)) => format!("{zoom}x"),
+            };
+            let (animated, playing) = (c.animated(), self.anim_since.is_some());
             let (bg_choice, guides) = (&mut self.preview_bg, &mut self.center_guides);
-            let height = ui
-                .scope(|ui| {
-                    egui::Sides::new().shrink_left().show(
+            let toolbar_row = ui.scope(|ui| {
+                egui::Sides::new()
+                    .shrink_left()
+                    .show(
                         ui,
                         |ui| {
                             ui.horizontal_wrapped(|ui| {
@@ -140,12 +200,27 @@ impl App {
                                 ui.checkbox(guides, t("Centre lines", "Mittellinien"));
                             });
                         },
-                        |ui| ui.label(RichText::new(format!("{zoom}x")).small().color(theme::TEXT_MUTED)),
-                    );
-                })
-                .response
-                .rect
-                .height();
+                        |ui| {
+                            let tip = t(
+                                "The mouse wheel over the preview zooms; a click here or a double-click on the preview goes back to auto.",
+                                "Das Mausrad über der Vorschau zoomt; ein Klick hier oder ein Doppelklick auf die Vorschau stellt wieder auf automatisch.",
+                            );
+                            let auto = ui.add(egui::Label::new(RichText::new(readout).small().color(theme::TEXT_MUTED)).sense(Sense::click())).on_hover_text(tip).clicked();
+                            let (glyph, tip) = if playing { (icon::PAUSE, t("Pause", "Anhalten")) } else { (icon::PLAY, t("Play", "Abspielen")) };
+                            let play = animated && theme::icon_only_button(ui, glyph, tip).clicked();
+                            (auto, play)
+                        },
+                    )
+                    .1
+            });
+            let (auto, play) = toolbar_row.inner;
+            if auto {
+                self.preview_zoom = None;
+            }
+            if play {
+                self.play_or_pause();
+            }
+            let height = toolbar_row.response.rect.height();
             if (height - toolbar).abs() > 0.5 {
                 ui.data_mut(|d| d.insert_temp(toolbar_id, height));
                 ui.ctx().request_discard("stage toolbar height");
@@ -689,5 +764,14 @@ mod tests {
         assert_eq!(box_side(1000.0, 400.0, 36.0), 340.0);
         assert_eq!(box_side(100.0, 100.0, 36.0), PREVIEW_MIN);
         assert_eq!(box_side(5000.0, 5000.0, 36.0), PREVIEW_MAX);
+    }
+
+    #[test]
+    fn the_preview_zooms_as_far_as_the_crosshair_fits_unless_set_by_hand() {
+        assert_eq!(preview_zoom(400.0, 41, None), (8, false), "at most 8x");
+        assert_eq!(preview_zoom(400.0, 101, None), (3, false));
+        assert_eq!(preview_zoom(400.0, 401, None), (1, true), "too big even at 1x");
+        assert_eq!(preview_zoom(400.0, 101, Some(5)), (5, true), "set by hand past the fit");
+        assert_eq!(preview_zoom(400.0, 101, Some(2)), (2, false));
     }
 }

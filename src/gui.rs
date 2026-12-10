@@ -38,6 +38,8 @@ pub struct App {
     /// When the preview may draw its next animation frame.
     preview_due: Option<Instant>,
     preview_bg: usize,
+    /// The preview magnification picked with the mouse wheel; `None`: the largest that fits.
+    preview_zoom: Option<u32>,
     import_text: String,
     /// Text, success, when it was raised.
     toast: Option<(String, bool, Instant)>,
@@ -104,6 +106,7 @@ impl App {
             preview: None,
             preview_due: None,
             preview_bg: 0,
+            preview_zoom: None,
             import_text: String::new(),
             toast: None,
             logo: None,
