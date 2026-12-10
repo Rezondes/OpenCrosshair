@@ -38,7 +38,7 @@ fn grow(r: [f32; 4], by: f32) -> Option<Rect> {
 }
 
 fn outline_width(o: &Outline) -> Option<f32> {
-    (o.enabled && o.thickness > 0).then_some(o.thickness as f32)
+    (o.width() > 0).then_some(o.width() as f32)
 }
 
 /// Draws `c` with its center on pixel (`cx`, `cy`), ignoring `c.offset_*` and `c.opacity`.

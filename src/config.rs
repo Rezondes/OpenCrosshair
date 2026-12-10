@@ -33,6 +33,14 @@ pub struct Outline {
     pub color: Rgba,
 }
 
+impl Outline {
+    /// Drawn width in pixels; 0 when off. `extent` and the renderer both use it,
+    /// so the window always holds the full outline.
+    pub fn width(&self) -> u32 {
+        if self.enabled { self.thickness } else { 0 }
+    }
+}
+
 impl Default for Outline {
     fn default() -> Self {
         Self { enabled: true, thickness: 1, color: [0, 0, 0, 255] }
@@ -389,10 +397,9 @@ impl Crosshair {
 
     /// Half the side of a square that holds the whole crosshair, offset included.
     pub fn extent(&self) -> i32 {
-        let o = |o: &Outline| if o.enabled { o.thickness } else { 0 };
-        let lines = self.lines.gap + self.lines.length + self.lines.thickness + o(&self.lines.outline);
-        let ring = self.ring.radius + self.ring.thickness + o(&self.ring.outline);
-        let dot = self.dot.size + o(&self.dot.outline);
+        let lines = self.lines.gap + self.lines.length + self.lines.thickness + self.lines.outline.width();
+        let ring = self.ring.radius + self.ring.thickness + self.ring.outline.width();
+        let dot = self.dot.size + self.dot.outline.width();
         let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
         // Rotation can push a corner out by up to sqrt(2).
         let r = (lines.max(ring).max(dot).max(image) as f32 * 1.42).ceil() as i32 + 2;
@@ -586,6 +593,12 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn a_disabled_outline_has_no_width() {
+        assert_eq!(Outline { enabled: false, thickness: 3, ..Outline::default() }.width(), 0);
+        assert_eq!(Outline { enabled: true, thickness: 3, ..Outline::default() }.width(), 3);
     }
 
     #[test]
