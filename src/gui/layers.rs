@@ -96,7 +96,8 @@ impl App {
     /// loop, then the selected keyframe. What plays is the preview; the overlay always plays.
     fn animation_editor(&mut self, ui: &mut Ui, l: &mut Layer) {
         let animated = l.animation.is_some();
-        // Folds per layer, open at first where the layer has an animation.
+        // Folds per layer, open at first where the layer has an animation. Keyed on that
+        // too, so a profile switch or "Animate" opens it for an animated layer.
         let header = |ui: &mut Ui, _| {
             animated
                 && ui
@@ -105,7 +106,7 @@ impl App {
                     })
                     .inner
         };
-        let remove = fold_card(ui, egui::Id::unique(("layer_animation", self.layer)), t("Animation", "Animation"), Some(animated), header, |ui| {
+        let remove = fold_card(ui, egui::Id::unique(("layer_animation", self.layer, animated)), t("Animation", "Animation"), Some(animated), header, |ui| {
             let Some(a) = l.animation.as_mut() else {
                 ui.label(RichText::new(t("Moves, turns, scales or fades this layer in a loop, on the overlay and in the preview.", "Bewegt, dreht, skaliert oder blendet diese Ebene in einer Schleife, im Overlay und in der Vorschau.")).small().color(theme::TEXT_MUTED));
                 if theme::icon_button(ui, icon::ADD, t("Animate", "Animieren")).clicked() {
