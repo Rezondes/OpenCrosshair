@@ -1,6 +1,6 @@
 //! The other pages: lenses (zoom, inversion, filter, motion), hotkeys, share, general (with the sonar).
 
-use super::{App, card_full, color, slider};
+use super::{App, card_full, card_title, color, reset_button, slider};
 use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing, Sonar, ZoomSteps};
 use crate::i18n::t;
 use crate::input::{self, Capture};
@@ -111,8 +111,22 @@ impl App {
                     _ => (&mut look.motion, icon::MOTION, t("Motion", "Bewegung"), render::MOTION_PREVIEW, "motion", 3),
                 };
                 let on = self.shared.lock().lens_on[i];
-                if lens_title(ui, ic, title, color, on) {
+                // Back to the look of a fresh config; the key stays, it belongs to the Hotkeys tab.
+                let d = Config::default();
+                let default = Lens { key: lens.key, ..[d.zoom, d.invert, d.filter, d.motion][i] };
+                let pause = MotionPause { keys: cfg.motion_pause.keys, ..d.motion_pause };
+                let changed = *lens != default || (bind == Bind::Zoom && cfg.zoom_wheel != d.zoom_wheel) || (bind == Bind::Motion && cfg.motion_pause != pause);
+                let (flip, reset) = lens_title(ui, ic, title, color, on, changed);
+                if flip {
                     self.shared.lock().flip_lens(i);
+                }
+                if reset {
+                    *lens = default;
+                    match bind {
+                        Bind::Zoom => cfg.zoom_wheel = d.zoom_wheel,
+                        Bind::Motion => cfg.motion_pause = pause,
+                        _ => {}
+                    }
                 }
                 if bind == Bind::Motion {
                     hint(ui, t(
@@ -189,25 +203,31 @@ impl App {
         ));
         ui.add_space(theme::SP_2);
         card_full(ui, |ui| {
-            ui.label(theme::section_title(t("Overlay", "Overlay")));
+            let binds = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::ToggleSonar, Bind::ToggleHideFromCapture];
+            keys_title(ui, t("Overlay", "Overlay"), cfg, &binds);
             egui::Grid::new("hotkeys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for b in [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::ToggleSonar, Bind::ToggleHideFromCapture] {
+                for b in binds {
                     self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
             });
             hint(ui, t("Each profile can also have a key of its own that switches straight to it, on its card on the Crosshair tab.", "Jedes Profil kann außerdem eine eigene Taste haben, die direkt dorthin wechselt, auf seiner Karte im Tab Crosshair."));
         });
         card_full(ui, |ui| {
-            ui.label(theme::section_title(t("Lenses", "Lupen")));
+            let binds = [Bind::Zoom, Bind::Invert, Bind::Filter, Bind::Motion, Bind::ZoomStep, Bind::ZoomWheelHold];
+            keys_title(ui, t("Lenses", "Lupen"), cfg, &binds);
             hint(ui, t("Also on the lens cards, where each lens's key mode is set.", "Auch auf den Lupenkarten, wo der Tastenmodus jeder Lupe steht."));
             egui::Grid::new("lens_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for b in [Bind::Zoom, Bind::Invert, Bind::Filter, Bind::Motion, Bind::ZoomStep, Bind::ZoomWheelHold] {
+                for b in binds {
                     self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
             });
         });
         card_full(ui, |ui| {
-            ui.label(theme::section_title(t("Aim", "Zielen")));
+            let d = Config::default().hotkeys;
+            let h = &mut cfg.hotkeys;
+            if card_title(ui, t("Aim", "Zielen"), (h.aim, h.aim_mode) != (d.aim, d.aim_mode)) {
+                (h.aim, h.aim_mode) = (d.aim, d.aim_mode);
+            }
             egui::Grid::new("aim_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
                 self.key_button(ui, &bind_name(Bind::Aim), Bind::Aim, &mut cfg.hotkeys.aim);
                 ui.label(t("Aim key mode", "Zielen-Modus"));
@@ -223,34 +243,27 @@ impl App {
             ));
         });
         card_full(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(theme::section_title(t("Movement keys", "Bewegungstasten")));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let h = &mut cfg.hotkeys;
-                    let default = h.movement == config::DEFAULT_MOVEMENT && h.fire == config::DEFAULT_FIRE;
-                    if ui.add_enabled_ui(!default, |ui| theme::quiet_button(ui, icon::UNDO, theme::TEXT_MUTED, t("W A S D and left mouse", "W A S D und linke Maustaste"))).inner.on_hover_text(t("Back to the defaults", "Zurück zum Standard")).clicked() {
-                        (h.movement, h.fire) = (config::DEFAULT_MOVEMENT, config::DEFAULT_FIRE);
-                    }
-                });
-            });
+            let binds = [Bind::Move(0), Bind::Move(1), Bind::Move(2), Bind::Move(3), Bind::Fire];
+            keys_title(ui, t("Movement keys", "Bewegungstasten"), cfg, &binds);
             hint(ui, t(
-                "The crosshair spread (Crosshair tab, Lines) and the motion lens pause read these, e.g. arrow keys or Z Q S D. Held modifiers do not matter.",
-                "Die Spreizung (Tab Crosshair, Linien) und die Pause der Bewegungslupe lesen diese, z. B. Pfeiltasten oder Z Q S D. Gehaltene Modifikatoren spielen keine Rolle.",
+                "The crosshair spread (Crosshair tab, Lines) and the motion lens pause read these, e.g. arrow keys or Z Q S D. Held modifiers do not matter. By default W A S D and the left mouse button.",
+                "Die Spreizung (Tab Crosshair, Linien) und die Pause der Bewegungslupe lesen diese, z. B. Pfeiltasten oder Z Q S D. Gehaltene Modifikatoren spielen keine Rolle. Standard sind W A S D und die linke Maustaste.",
             ));
             egui::Grid::new("movement_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for b in [Bind::Move(0), Bind::Move(1), Bind::Move(2), Bind::Move(3), Bind::Fire] {
+                for b in binds {
                     self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
             });
         });
         card_full(ui, |ui| {
-            ui.label(theme::section_title(t("Motion lens pause", "Pause der Bewegungslupe")));
+            let binds = [Bind::MotionPause(0), Bind::MotionPause(1), Bind::MotionPause(2)];
+            keys_title(ui, t("Motion lens pause", "Pause der Bewegungslupe"), cfg, &binds);
             hint(ui, t(
                 "The motion marks hide while one of these is held, whatever the modifiers. More reasons to hide them are on the motion lens card.",
                 "Die Bewegungsmarkierung pausiert, solange eine davon gedrückt ist, egal welche Modifikatoren. Weitere Gründe stehen auf der Karte der Bewegungslupe.",
             ));
             egui::Grid::new("pause_keys").num_columns(3).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
-                for b in [Bind::MotionPause(0), Bind::MotionPause(1), Bind::MotionPause(2)] {
+                for b in binds {
                     self.key_button(ui, &bind_name(b), b, cfg.hotkey_mut(b));
                 }
             });
@@ -403,7 +416,14 @@ impl App {
         });
         card_full(ui, |ui| {
             let s = &mut cfg.sonar;
-            ui.checkbox(&mut s.enabled, theme::section_title(t("Sonar", "Sonar")));
+            // On or off and the sound source are choices, not looks: a reset keeps them.
+            let d = Sonar { enabled: s.enabled, device: s.device.clone(), ..Sonar::default() };
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.enabled, theme::section_title(t("Sonar", "Sonar")));
+                if reset_button(ui, *s != d) {
+                    *s = d;
+                }
+            });
             hint(ui, t(
                 "Arcs around the crosshair light up toward loud sounds, such as steps and shots.",
                 "Bögen um das Crosshair leuchten in Richtung lauter Geräusche auf, etwa Schritte und Schüsse.",
@@ -578,8 +598,9 @@ impl App {
     }
 }
 
-/// The card title with the lens's on/off button at the right; true when that was clicked.
-fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4], on: bool) -> bool {
+/// The card title with the lens's reset (enabled when `changed`) and on/off buttons at the
+/// right; whether each was clicked.
+fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4], on: bool, changed: bool) -> (bool, bool) {
     let clicked = ui.horizontal(|ui| {
         ui.label(theme::icon_text(ic, 16.0));
         ui.label(theme::section_title(text));
@@ -589,10 +610,11 @@ fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4], on: bool) -> bo
         ui.painter().circle_filled(dot.center(), 5.0, Color32::from_rgba_unmultiplied(r, g, b, a));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = (theme::icon_text(icon::POWER, theme::ICON_SIZE), RichText::new(if on { t("On", "An") } else { t("Off", "Aus") }));
-            ui.add(egui::Button::new(label).selected(on).min_size(vec2(64.0, 0.0))).on_hover_text(t(
+            let flip = ui.add(egui::Button::new(label).selected(on).min_size(vec2(64.0, 0.0))).on_hover_text(t(
                 "Switches the lens on or off, like its key in toggle mode. Also shows when a key switched it.",
                 "Schaltet die Lupe an oder aus, wie ihre Taste im Umschaltmodus. Zeigt auch, wenn eine Taste sie geschaltet hat.",
-            )).clicked()
+            )).clicked();
+            (flip, reset_button(ui, changed))
         }).inner
     }).inner;
     ui.add_space(theme::SP_1);
@@ -733,7 +755,10 @@ fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
     ui.vertical(|ui| {
         ui.set_width(width);
         card_full(ui, |ui| {
-            ui.label(theme::section_title(t("Filter look", "Filter-Look")));
+            let d = Config::default().grade;
+            if card_title(ui, t("Filter look", "Filter-Look"), *g != d) {
+                *g = d;
+            }
             ui.add_space(theme::SP_1);
             ui.horizontal_wrapped(|ui| {
                 for (en, de, preset) in ColorGrade::presets() {
@@ -829,6 +854,17 @@ impl App {
             b => bind_name(b),
         };
         binds.iter().map(|&b| name(b)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// A hotkey card's title whose reset gives `binds` their keys of a fresh config.
+fn keys_title(ui: &mut Ui, title: &str, cfg: &mut Config, binds: &[Bind]) {
+    let mut d = Config::default();
+    let changed = binds.iter().any(|&b| cfg.hotkey_mut(b) != d.hotkey_mut(b));
+    if card_title(ui, title, changed) {
+        for &b in binds {
+            *cfg.hotkey_mut(b) = *d.hotkey_mut(b);
+        }
     }
 }
 

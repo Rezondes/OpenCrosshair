@@ -1,6 +1,6 @@
 //! Crosshair editor and its preview.
 
-use super::{App, card_full, slider};
+use super::{App, card_full, card_title, reset_button, slider};
 use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkeys, ImageLayer, KeyMode, Outline, Rgba};
 use crate::i18n::t;
 use crate::{input, render};
@@ -174,9 +174,11 @@ impl App {
 }
 
 fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
+    let d = Crosshair::default();
+    let changed = c.lines != d.lines || c.spread != d.spread;
     let l = &mut c.lines;
     let s = &mut c.spread;
-    section(ui, "lines", t("Lines", "Linien"), &mut l.enabled, |ui| {
+    let reset = section(ui, "lines", t("Lines", "Linien"), &mut l.enabled, changed, |ui| {
         slider(ui, t("Length", "Länge"), &mut l.length, config::LINE_LENGTH);
         slider(ui, t("Thickness", "Dicke"), &mut l.thickness, config::LINE_THICKNESS);
         slider(ui, t("Gap", "Abstand"), &mut l.gap, config::LINE_GAP);
@@ -205,13 +207,18 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
             ui.end_row();
         }
     });
+    if reset {
+        (c.lines, c.spread) = (d.lines, d.spread);
+    }
 }
 
 fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     // Lines and dot share one center; mixed odd/even sizes cannot be both centered and sharp.
     let parity_clash = c.lines.visible() && c.dot.shape == DotShape::Square && c.lines.thickness % 2 != c.dot.size % 2;
+    let default = Crosshair::default();
+    let changed = c.dot != default.dot;
     let d = &mut c.dot;
-    section(ui, "dot", t("Center dot", "Mittelpunkt"), &mut d.enabled, |ui| {
+    let reset = section(ui, "dot", t("Center dot", "Mittelpunkt"), &mut d.enabled, changed, |ui| {
         slider(ui, t("Size", "Größe"), &mut d.size, config::DOT_SIZE);
         if parity_clash {
             ui.label("");
@@ -230,13 +237,20 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
         part_color(ui, &mut d.color, &mut d.adaptive);
         outline(ui, &mut d.outline);
     });
+    if reset {
+        *d = default.dot;
+    }
+    let changed = c.ring != default.ring;
     let r = &mut c.ring;
-    section(ui, "ring", t("Circle", "Kreis"), &mut r.enabled, |ui| {
+    let reset = section(ui, "ring", t("Circle", "Kreis"), &mut r.enabled, changed, |ui| {
         slider(ui, t("Radius", "Radius"), &mut r.radius, config::RING_RADIUS);
         slider(ui, t("Thickness", "Dicke"), &mut r.thickness, config::RING_THICKNESS);
         part_color(ui, &mut r.color, &mut r.adaptive);
         outline(ui, &mut r.outline);
     });
+    if reset {
+        *r = default.ring;
+    }
 }
 
 pub(super) fn outline(ui: &mut Ui, o: &mut Outline) {
@@ -270,14 +284,21 @@ fn adaptive_toggle(ui: &mut Ui, adaptive: &mut bool) {
     ));
 }
 
-fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, body: impl FnOnce(&mut Ui)) {
+/// A card switched by the checkbox in its title, with a reset button (see [`reset_button`]);
+/// true when that was clicked, `changed` enables it.
+fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, changed: bool, body: impl FnOnce(&mut Ui)) -> bool {
+    let mut reset = false;
     card_full(ui, |ui| {
-        ui.checkbox(enabled, theme::section_title(title));
+        ui.horizontal(|ui| {
+            ui.checkbox(enabled, theme::section_title(title));
+            reset = reset_button(ui, changed);
+        });
         if *enabled {
             ui.add_space(theme::SP_1);
             theme::form_grid(id).show(ui, body);
         }
     });
+    reset
 }
 
 impl App {
@@ -387,7 +408,10 @@ fn running_programs(ui: &Ui) -> Vec<String> {
 
 fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {
     card_full(ui, |ui| {
-    ui.label(theme::section_title(t("Size and position", "Größe und Position")));
+    let d = Crosshair::default();
+    if card_title(ui, t("Size and position", "Größe und Position"), (c.scale, c.rotation, c.offset_x, c.offset_y) != (d.scale, d.rotation, d.offset_x, d.offset_y)) {
+        (c.scale, c.rotation, c.offset_x, c.offset_y) = (d.scale, d.rotation, d.offset_x, d.offset_y);
+    }
     theme::form_grid("size_and_position").show(ui, |ui| {
         ui.label(t("Scale", "Skalierung")).on_hover_text(t(
             "Scales the whole crosshair: lines, dot, circle, outlines and image.",

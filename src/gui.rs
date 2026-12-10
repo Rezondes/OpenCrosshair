@@ -219,6 +219,26 @@ fn slider(ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive
     ui.end_row();
 }
 
+/// A card header's reset button, at the right of the row it is placed in; true when
+/// clicked. Disabled while the card already shows its defaults. The caller copies them in,
+/// a normal edit that Ctrl+Z undoes.
+fn reset_button(ui: &mut Ui, changed: bool) -> bool {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let tip = i18n::t("Reset to default", "Auf Standard zurücksetzen");
+        ui.add_enabled_ui(changed, |ui| theme::icon_only_button(ui, theme::icon::RESET, tip)).inner.clicked()
+    })
+    .inner
+}
+
+/// A card's title with [`reset_button`] at the right; true when that was clicked.
+fn card_title(ui: &mut Ui, title: &str, changed: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(theme::section_title(title));
+        reset_button(ui, changed)
+    })
+    .inner
+}
+
 /// A card that fills the width, followed by the gap between cards.
 fn card_full(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     // Fixed from the outside, so cards in one column share one width.

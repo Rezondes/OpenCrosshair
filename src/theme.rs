@@ -92,6 +92,7 @@ pub mod icon {
     pub const PAUSE: char = '\u{E769}';
     pub const UNDO: char = '\u{E7A7}';
     pub const REDO: char = '\u{E7A6}';
+    pub const RESET: char = '\u{E72C}';
 }
 
 pub fn display_family() -> FontFamily {
