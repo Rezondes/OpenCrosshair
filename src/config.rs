@@ -32,6 +32,8 @@ pub const RING_RADIUS: RangeInclusive<u32> = 1..=MAX_LEN;
 pub const RING_THICKNESS: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const OUTLINE: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const IMAGE_SCALE: RangeInclusive<f32> = 0.1..=4.0;
+/// Of the whole crosshair, see [`Crosshair::scaled`].
+pub const SCALE: RangeInclusive<f32> = 0.5..=3.0;
 pub const SPREAD: RangeInclusive<u32> = 1..=MAX_THICK;
 /// Circle radius, and half the width or height of a rectangle.
 pub const LENS_RADIUS: RangeInclusive<u32> = 10..=MAX_RADIUS;
@@ -248,6 +250,8 @@ pub struct Crosshair {
     pub opacity: f32,
     /// Degrees, clockwise.
     pub rotation: f32,
+    /// Size of the whole crosshair; offsets are not scaled.
+    pub scale: f32,
     pub offset_x: i32,
     pub offset_y: i32,
     pub lines: Lines,
@@ -271,6 +275,7 @@ impl Default for Crosshair {
             name: "Default".into(),
             opacity: 1.0,
             rotation: 0.0,
+            scale: 1.0,
             offset_x: 0,
             offset_y: 0,
             lines: Lines::default(),
@@ -671,6 +676,7 @@ impl Crosshair {
         truncate_chars(&mut self.game, 260);
         self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite(self.rotation, 0.0).rem_euclid(360.0);
+        self.scale = clamp_to(finite(self.scale, 1.0), &SCALE);
         self.offset_x = clamp_to(self.offset_x, &OFFSET);
         self.offset_y = clamp_to(self.offset_y, &OFFSET);
         let l = &mut self.lines;
@@ -705,8 +711,31 @@ impl Crosshair {
         let dot = self.dot.size + self.dot.outline.width();
         let image = (self.image.size.0.max(self.image.size.1) as f32 * self.image.scale / 2.0).ceil() as u32;
         // Rotation can push a corner out by up to sqrt(2).
-        let r = (lines.max(ring).max(dot).max(image) as f32 * 1.42).ceil() as i32 + 2;
+        let r = (lines.max(ring).max(dot).max(image) as f32 * self.scale * 1.42).ceil() as i32 + 2;
         r + self.offset_x.abs().max(self.offset_y.abs())
+    }
+
+    /// The crosshair as drawn, every size times `scale` in whole pixels, with scale 1.
+    /// Sizes that must not be 0 stay at least 1.
+    pub fn scaled(&self) -> Crosshair {
+        let mut c = self.clone();
+        let s = std::mem::replace(&mut c.scale, 1.0);
+        if s == 1.0 {
+            return c;
+        }
+        let px = |v: &mut u32, min: u32| *v = ((*v as f32 * s).round() as u32).max(min);
+        let l = &mut c.lines;
+        px(&mut l.length, 0);
+        px(&mut l.gap, 0);
+        px(&mut l.thickness, 1);
+        px(&mut c.dot.size, 1);
+        px(&mut c.ring.radius, 1);
+        px(&mut c.ring.thickness, 1);
+        for o in [&mut c.lines.outline, &mut c.dot.outline, &mut c.ring.outline] {
+            px(&mut o.thickness, 1);
+        }
+        c.image.scale *= s;
+        c
     }
 
     /// The same crosshair with every color inverted, for bright backgrounds.
@@ -996,6 +1025,16 @@ mod tests {
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
+    }
+
+    #[test]
+    fn an_old_share_code_without_scale_loads_at_full_size() {
+        // Written before `scale` existed.
+        let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","rotation":0.0,"offset_x":3,"lines":{"gap":2}}"#));
+        let c = Crosshair::from_share_code(&old).unwrap();
+        assert_eq!((c.name.as_str(), c.scale, c.offset_x, c.lines.gap), ("Old", 1.0, 3, 2));
+        let c = Crosshair { scale: 2.5, ..c };
+        assert_eq!(Crosshair::from_share_code(&c.to_share_code()).unwrap().scale, 2.5, "scale is shared");
     }
 
     #[test]

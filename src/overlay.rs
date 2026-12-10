@@ -142,7 +142,11 @@ pub fn run(shared: Arc<Shared>) {
     let mut spread = 0.0;
     let mut spread_drawn = 0;
     let render_cross = |cfg: &Config, inverted: bool, spread: u32| {
-        let mut c = if inverted { cfg.crosshair().inverted_colors() } else { cfg.crosshair().clone() };
+        // Scaled first, so the spread stays in screen pixels.
+        let mut c = cfg.crosshair().scaled();
+        if inverted {
+            c = c.inverted_colors();
+        }
         c.lines.gap += spread;
         render::crosshair(&c)
     };

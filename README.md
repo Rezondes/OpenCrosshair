@@ -4,7 +4,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 
 ## Features
 
-- Crosshair editor with live preview: lines (length, thickness, gap, T-style), center dot (square or circle), circle, outlines, colors, opacity, rotation, offset
+- Crosshair editor with live preview: lines (length, thickness, gap, T-style), center dot (square or circle), circle, outlines, colors, opacity, rotation, offset, and a scale (0.5x to 3x) that sizes the whole crosshair at once (lines, dot, circle, outlines, image); scale, rotation and offset sit together under "Size and position"
 - Adaptive color: the crosshair switches to its inverted colors where they stand out more, e.g. black instead of white against the sky
 - Hide while aiming (per profile): the crosshair disappears while the right mouse button is held; the lenses stay on
 - Movement feedback (per profile, off by default): the lines spread apart by a set number of pixels while moving (W, A, S, D) or firing (left mouse button) and ease back within about 100 ms when released; either trigger can be turned off. The keys are fixed, not bindable. The zoom lens shows the spread too; the editor preview does not
@@ -66,7 +66,7 @@ Hotkeys are read by polling, so the program in front still receives the key. The
 
 Config: `%APPDATA%\OpenCrosshair\config.json`. A config that cannot be parsed, or stays locked by another program for more than about a second, is kept as `config.json.bak` and the app starts with the defaults. Autostart is the registry value `OpenCrosshair` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; every start rewrites its path, so moving the exe does not break it.
 
-Share codes contain the crosshair including its image, but never the game binding or the profile's own lens look.
+Share codes contain the crosshair including its image and scale (older codes without a scale load at 1x), but never the game binding or the profile's own lens look.
 
 Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) makes the GitHub workflow test, build and publish the exe as a release. Every push and pull request is built and tested.
 

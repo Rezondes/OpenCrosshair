@@ -121,8 +121,10 @@ pub fn prefer_inverted(now_inverted: bool, main: f32, bg: f32) -> bool {
     if now_inverted { normal <= inverted + 0.1 } else { inverted > normal + 0.1 }
 }
 
-/// Square pixmap of side `2 * c.extent() + 1`; the screen center maps to its middle pixel.
+/// Square pixmap of odd side `2 * extent + 1` of `c` at its scale; the screen center
+/// maps to its middle pixel.
 pub fn crosshair(c: &Crosshair) -> Pixmap {
+    let c = &c.scaled();
     let ext = c.extent();
     let side = (2 * ext + 1) as u32;
     let mut pm = Pixmap::new(side, side).expect("extent is clamped");
@@ -559,6 +561,20 @@ mod tests {
         assert_eq!(px(&pm, m, m), [255, 0, 0, 255]);
         assert_eq!(px(&pm, m + 2, m), [255, 0, 0, 255], "3 px at 2x reaches 3 px out");
         assert_eq!(px(&pm, m + 4, m)[3], 0);
+    }
+
+    #[test]
+    fn scale_two_doubles_the_drawn_extent() {
+        // Drawn pixels from the center (a pixel corner: even lines) to the right edge, middle row.
+        let reach = |c: &Crosshair| {
+            let pm = crosshair(c);
+            let m = pm.width() as i32 / 2;
+            (m..pm.width() as i32).rev().find(|&x| px(&pm, x, m)[3] > 0).unwrap() + 1 - m
+        };
+        let c = Crosshair::default();
+        let big = Crosshair { scale: 2.0, ..c.clone() };
+        assert_eq!(reach(&big), 2 * reach(&c));
+        assert_eq!(crosshair(&big).width() % 2, 1, "odd side keeps the middle pixel");
     }
 
     const SCREEN: (i32, i32) = (1280, 720);

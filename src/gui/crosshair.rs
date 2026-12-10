@@ -94,6 +94,7 @@ impl App {
                             ui.vertical(|ui| {
                                 ui.set_width(col);
                                 profile_editor(ui, c);
+                                size_and_position_editor(ui, c);
                                 lines_editor(ui, c);
                             });
                             ui.add_space(theme::SP_4);
@@ -106,6 +107,7 @@ impl App {
                     } else {
                         ui.set_max_width(lane);
                         profile_editor(ui, c);
+                        size_and_position_editor(ui, c);
                         lines_editor(ui, c);
                         dot_and_ring_editor(ui, c);
                         self.image_editor(ui, c);
@@ -276,6 +278,20 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
             "Blendet das Crosshair aus, solange die rechte Maustaste gedrückt ist, z. B. wenn das Spiel ein eigenes Visier zeigt. Lupen bleiben an.",
         ));
         ui.checkbox(&mut c.hide_while_aiming, t("hide while the right mouse button is held", "ausblenden, solange die rechte Maustaste gedrückt ist"));
+        ui.end_row();
+    });
+    });
+}
+
+fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {
+    card_full(ui, |ui| {
+    ui.label(theme::section_title(t("Size and position", "Größe und Position")));
+    theme::form_grid("size_and_position").show(ui, |ui| {
+        ui.label(t("Scale", "Skalierung")).on_hover_text(t(
+            "Scales the whole crosshair: lines, dot, circle, outlines and image.",
+            "Skaliert das ganze Crosshair: Linien, Punkt, Kreis, Umrandungen und Bild.",
+        ));
+        ui.add(egui::Slider::new(&mut c.scale, config::SCALE).suffix("x").step_by(0.05));
         ui.end_row();
         ui.label(t("Rotation", "Drehung"));
         ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));
