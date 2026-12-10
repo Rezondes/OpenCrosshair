@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
         }
     }
 
-    let (cfg, existed) = config::Config::load();
+    let (cfg, existed, broken) = config::Config::load();
     i18n::set(cfg.language);
     // Keeps the autostart entry valid after the exe was moved.
     // Debug builds leave it alone, or a test run would repoint it at target\debug.
@@ -51,6 +51,12 @@ fn main() -> eframe::Result {
     }
     // Autostart passes --minimized; the very first start always shows the window.
     let minimized = existed && std::env::args().any(|a| a == "--minimized");
+    // The settings window says so when it opens; started in the tray, the tray says so first.
+    if minimized && let Some(copy) = &broken {
+        let name = copy.file_name().unwrap_or_default().to_string_lossy();
+        let text = format!("{} {name}. {}", i18n::t("The settings could not be read and start from the defaults. A copy is kept as", "Die Einstellungen ließen sich nicht lesen und beginnen beim Standard. Eine Kopie ist gespeichert als"), i18n::t("Click to restore it.", "Klicken zum Wiederherstellen."));
+        tray::balloon("OpenCrosshair", &text);
+    }
 
     let shared = Arc::new(state::Shared::new(cfg));
     let overlay_shared = shared.clone();
@@ -84,7 +90,7 @@ fn main() -> eframe::Result {
             theme::install_fonts(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
             let _ = shared.egui.set(cc.egui_ctx.clone());
-            Ok(Box::new(gui::App::new(shared, minimized)))
+            Ok(Box::new(gui::App::new(shared, minimized, broken)))
         }),
     )
 }

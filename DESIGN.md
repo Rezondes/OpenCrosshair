@@ -65,6 +65,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 - Error: `DANGER` text on `DANGER` 12 % over `SURFACE` (`#302125`), 6.10:1, with an error icon.
 - Messages appear as a toast at the bottom right and leave after 4 s.
 - Clash notice: right after binding a key another action already uses, a `RAISED` note with `SHADOW_POPUP` takes the toast's place: a `WARNING` keyboard icon, "F8 also does: Zoom.", then "Keep both" (primary, the default), "Swap" (the others get the previous key) and "Clear other". "Swap" is disabled when the action had no key before. It does not block the window and goes once answered, once the key is no longer shared, after 12 s unanswered (keeping both), or once profiles are added, removed or moved.
+- Broken config banner: after a start on the defaults because the config could not be read, a `RAISED` banner sits above the tabs until closed: a `WARNING` icon, a section title, the name of the copy kept, then "Restore" (primary) and "Open folder". A restore that fails again says why in `DANGER` inside the banner.
 
 ## Motion
 

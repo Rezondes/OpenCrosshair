@@ -181,6 +181,53 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Above the tabs after a start on the defaults because the config could not be read:
+    /// names the copy kept of it, with "Open folder", "Restore" (read it again, as one
+    /// undoable edit) and a close button. A failed restore says why here.
+    pub(super) fn broken_banner(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        let Some((copy, error)) = &self.broken else { return };
+        let (copy, error) = (copy.clone(), error.clone());
+        let (mut open, mut restore, mut close) = (false, false, false);
+        egui::Frame::new().fill(theme::RAISED).corner_radius(theme::R_CARD).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(theme::icon_text(icon::ERROR, 15.0).color(theme::WARNING));
+                ui.label(theme::section_title(t("The settings could not be read", "Die Einstellungen ließen sich nicht lesen")));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = theme::icon_only_button(ui, icon::CLOSE, t("Dismiss", "Ausblenden")).clicked();
+                });
+            });
+            let name = copy.file_name().unwrap_or_default().to_string_lossy();
+            ui.label(format!(
+                "{} {name}.",
+                t("OpenCrosshair started from the defaults. A copy of the old file is kept as", "OpenCrosshair hat mit dem Standard begonnen. Eine Kopie der alten Datei ist gespeichert als"),
+            ));
+            if let Some(e) = &error {
+                ui.colored_label(theme::DANGER, format!("{} {e}", t("It still cannot be read:", "Sie lässt sich weiterhin nicht lesen:")));
+            }
+            ui.horizontal(|ui| {
+                restore = theme::primary_button(ui, icon::UNDO, t("Restore", "Wiederherstellen")).on_hover_text(t("Replaces the current settings with the copy. Ctrl+Z goes back.", "Ersetzt die aktuellen Einstellungen durch die Kopie. Strg+Z geht zurück.")).clicked();
+                open = theme::icon_button(ui, icon::FOLDER, t("Open folder", "Ordner öffnen")).clicked();
+            });
+        });
+        ui.add_space(theme::SP_2);
+        if open {
+            let _ = std::process::Command::new("explorer").arg("/select,").arg(&copy).spawn();
+        }
+        if restore {
+            match Config::read_file(&copy) {
+                Ok(c) => {
+                    *cfg = c;
+                    self.broken = None;
+                    self.ok(t("Settings restored from the copy.", "Einstellungen aus der Kopie wiederhergestellt."));
+                }
+                Err(e) => self.broken = Some((copy, Some(e))),
+            }
+        } else if close {
+            self.broken = None;
+        }
+    }
+
     /// Right after binding a key another action uses too: a note where the toast shows,
     /// with "Keep both" (the default, as if never answered), "Swap" (the others get this
     /// action's previous key) and "Clear other". Goes once the key is no longer shared,

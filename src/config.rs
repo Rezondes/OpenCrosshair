@@ -9,7 +9,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// RGBA, not premultiplied.
@@ -1733,28 +1733,41 @@ impl Config {
     }
 
     /// A missing file gives the defaults. A broken or unreadable one also does, after
-    /// a copy is kept as `.bak`. The flag says whether a config file existed.
-    pub fn load() -> (Self, bool) {
+    /// a copy is kept (see [`keep_broken`]). Also says whether a config file existed,
+    /// and where the copy of a broken one is.
+    pub fn load() -> (Self, bool, Option<PathBuf>) {
         Self::load_from(&Self::path())
     }
 
-    fn load_from(path: &std::path::Path) -> (Self, bool) {
-        let mut cfg = match read_retrying(path) {
-            Ok(bytes) => Self::parse(&bytes).unwrap_or_else(|_| {
-                let _ = std::fs::copy(path, path.with_extension("json.bak"));
-                Config::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::sanitized_default(), false),
+    fn load_from(path: &Path) -> (Self, bool, Option<PathBuf>) {
+        let (mut cfg, broken) = match read_retrying(path) {
+            Ok(bytes) => match Self::parse(&bytes) {
+                Ok(cfg) => (cfg, None),
+                Err(_) => (Config::default(), keep_broken(path, &local_stamp())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::sanitized_default(), false, None),
             Err(e) => {
                 // Still unreadable: run on defaults, but try to keep a copy first,
                 // since the next autosave replaces the file.
                 eprintln!("reading config failed: {e}");
-                let _ = std::fs::copy(path, path.with_extension("json.bak"));
-                Config::default()
+                (Config::default(), keep_broken(path, &local_stamp()))
             }
         };
         cfg.sanitize();
-        (cfg, true)
+        (cfg, true, broken)
+    }
+
+    /// Reads a whole config from a file the user picked or a kept copy: size capped,
+    /// migrated like the own file and sanitized, since it may come from anywhere.
+    pub fn read_file(path: &Path) -> Result<Self, String> {
+        let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if len > MAX_CONFIG_BYTES {
+            return Err(t("The file is too large for settings.", "Die Datei ist zu groß für Einstellungen.").into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let mut cfg = Self::parse(&bytes).map_err(|e| e.to_string())?;
+        cfg.sanitize();
+        Ok(cfg)
     }
 
     /// Reads a config file. The motion highlight used to be a switch of the global filter
@@ -1787,9 +1800,54 @@ impl Config {
     }
 }
 
+/// Copies of broken configs kept beside it; older ones are removed.
+const BROKEN_KEPT: usize = 5;
+/// The most a config file read by [`Config::read_file`] may have: 500 profiles with images fit.
+const MAX_CONFIG_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Keeps a copy of the unreadable config at `path` beside it as
+/// `config.broken-<stamp>.json`, unless the newest copy has the same bytes (each start on
+/// the same broken file would push the older copies out), and removes all but the newest
+/// [`BROKEN_KEPT`] copies. Returns the copy, or `None` if none could be made.
+fn keep_broken(path: &Path, stamp: &str) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("config.broken-") && n.ends_with(".json")))
+        .collect();
+    // The stamp has a fixed width, so the names sort by time.
+    copies.sort();
+    let bytes = std::fs::read(path).ok();
+    let kept = match copies.last() {
+        Some(newest) if bytes.is_some() && std::fs::read(newest).ok() == bytes => Some(newest.clone()),
+        _ => {
+            let to = dir.join(format!("config.broken-{stamp}.json"));
+            let copied = std::fs::copy(path, &to).is_ok();
+            if copied && !copies.contains(&to) {
+                copies.push(to.clone());
+            }
+            copied.then_some(to)
+        }
+    };
+    for old in &copies[..copies.len().saturating_sub(BROKEN_KEPT)] {
+        let _ = std::fs::remove_file(old);
+    }
+    kept
+}
+
+/// The local time as `YYYYMMDD-HHMMSS`.
+fn local_stamp() -> String {
+    let mut t = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
 /// Reads a file, retrying for about a second while something (a virus scanner,
 /// a sync tool) holds it open. A missing file is reported at once.
-fn read_retrying(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+fn read_retrying(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut tries = 0;
     loop {
         match std::fs::read(path) {
@@ -1954,17 +2012,52 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             drop(lock);
         });
-        let (cfg, existed) = Config::load_from(&path);
+        let (cfg, existed, broken) = Config::load_from(&path);
         release.join().unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(existed);
+        assert!(existed && broken.is_none());
         assert_eq!(cfg.profiles[0].name, "Mine");
     }
 
     #[test]
+    fn a_broken_config_is_kept_under_a_dated_name_and_only_the_newest_five_stay() {
+        let dir = std::env::temp_dir().join(format!("och-broken-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let names = || {
+            let mut n: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != "config.json").collect();
+            n.sort();
+            n
+        };
+        for day in 1..=6 {
+            std::fs::write(&path, format!("broken {day}")).unwrap();
+            let kept = keep_broken(&path, &format!("202601{day:02}-120000")).unwrap();
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), format!("broken {day}"));
+        }
+        assert_eq!(names(), (2..=6).map(|d| format!("config.broken-202601{d:02}-120000.json")).collect::<Vec<_>>(), "the oldest went");
+        // The same broken file again keeps no second copy.
+        let again = keep_broken(&path, "20260107-120000").unwrap();
+        assert!(again.ends_with("config.broken-20260106-120000.json"));
+        assert_eq!(names().len(), 5);
+        // A broken config loads the defaults and names its copy.
+        std::fs::write(&path, "{ not json").unwrap();
+        let (cfg, existed, broken) = Config::load_from(&path);
+        assert!(existed && cfg == Config::sanitized_default());
+        assert_eq!(std::fs::read_to_string(broken.unwrap()).unwrap(), "{ not json");
+        assert_eq!(names().len(), 5);
+        // Restoring it still fails; a good file reads.
+        assert!(Config::read_file(&path).is_err());
+        std::fs::write(&path, r#"{"profiles":[{"name":"Back"}],"active":9}"#).unwrap();
+        let back = Config::read_file(&path).unwrap();
+        assert_eq!((back.profiles[0].name.as_str(), back.active), ("Back", 0), "sanitized");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_missing_config_gives_the_defaults() {
-        let (cfg, existed) = Config::load_from(&std::env::temp_dir().join("och-does-not-exist.json"));
-        assert!(!existed);
+        let (cfg, existed, broken) = Config::load_from(&std::env::temp_dir().join("och-does-not-exist.json"));
+        assert!(!existed && broken.is_none());
         assert_eq!(cfg, { let mut d = Config::default(); d.sanitize(); d });
     }
 

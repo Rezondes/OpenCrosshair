@@ -6,7 +6,7 @@ use crate::state::Shared;
 use crate::system::wide;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::*;
@@ -14,6 +14,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
+/// A notification asked for before the icon existed, shown once it does. Also guards
+/// `HWND_TRAY` being set, so no notification falls between the two.
+static PENDING_BALLOON: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// Explorer broadcasts this after a restart; the icon must then be added again.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -51,9 +54,35 @@ fn add_icon(hwnd: HWND) {
 }
 
 fn write_tip(nid: &mut NOTIFYICONDATAW, text: &str) {
-    let w: Vec<u16> = text.encode_utf16().take(nid.szTip.len() - 1).collect();
-    nid.szTip[..w.len()].copy_from_slice(&w);
-    nid.szTip[w.len()] = 0;
+    write_wide(&mut nid.szTip, text);
+}
+
+/// Null-terminated UTF-16 into a fixed buffer, cut to fit.
+fn write_wide(buf: &mut [u16], text: &str) {
+    let w: Vec<u16> = text.encode_utf16().take(buf.len() - 1).collect();
+    buf[..w.len()].copy_from_slice(&w);
+    buf[w.len()] = 0;
+}
+
+/// A warning notification from the tray icon; a click on it opens the settings window.
+/// Asked for before the icon exists, it shows once the icon is added.
+pub fn balloon(title: &str, text: &str) {
+    let mut pending = PENDING_BALLOON.lock().unwrap_or_else(|e| e.into_inner());
+    let hwnd = HWND_TRAY.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        *pending = Some((title.into(), text.into()));
+    } else {
+        show_balloon(hwnd, title, text);
+    }
+}
+
+fn show_balloon(hwnd: HWND, title: &str, text: &str) {
+    let mut nid = icon_data(hwnd);
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_WARNING;
+    write_wide(&mut nid.szInfoTitle, title);
+    write_wide(&mut nid.szInfo, text);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
 }
 
 pub fn create(shared: Arc<Shared>) {
@@ -66,8 +95,12 @@ pub fn create(shared: Arc<Shared>) {
         RegisterClassW(&wc);
         // A real (never shown) window: menus need a window that can take the foreground.
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        let mut pending = PENDING_BALLOON.lock().unwrap_or_else(|e| e.into_inner());
         HWND_TRAY.store(hwnd as isize, Ordering::Relaxed);
         add_icon(hwnd);
+        if let Some((title, text)) = pending.take() {
+            show_balloon(hwnd, &title, &text);
+        }
     }
 }
 
@@ -153,7 +186,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if let Some(shared) = SHARED.get() {
         if msg == WM_TRAY {
             match lp as u32 & 0xFFFF {
-                WM_LBUTTONUP => shared.show_settings(),
+                WM_LBUTTONUP | NIN_BALLOONUSERCLICK => shared.show_settings(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd, shared),
                 _ => {}
             }

@@ -68,6 +68,9 @@ pub struct App {
     anim_since: Option<Instant>,
     /// The sonar preview texture and the arcs and settings it shows.
     sonar_preview: Option<(([f32; 8], crate::config::Sonar), TextureHandle)>,
+    /// The copy of a config that could not be read at startup, and why restoring it
+    /// failed, if it did. Shown until dismissed or restored.
+    broken: Option<(std::path::PathBuf, Option<String>)>,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
     history: history::History,
@@ -83,7 +86,7 @@ const PAGE_MAX_WIDTH: f32 = 760.0;
 const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 impl App {
-    pub fn new(shared: Arc<Shared>, start_hidden: bool) -> Self {
+    pub fn new(shared: Arc<Shared>, start_hidden: bool, broken: Option<std::path::PathBuf>) -> Self {
         let cfg = shared.lock().cfg.clone();
         Self {
             shared,
@@ -108,6 +111,7 @@ impl App {
             anim_at: 0,
             anim_since: Some(Instant::now()),
             sonar_preview: None,
+            broken: broken.map(|p| (p, None)),
             start_hidden,
             history: history::History::new(cfg.clone()),
             seen: cfg,
@@ -280,6 +284,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: theme::SP_2 as i8, right: theme::SP_4 as i8, top: theme::SP_2 as i8, bottom: 0 }))
             .show(ui, |ui| {
+                self.broken_banner(ui, &mut cfg);
                 self.tab_bar(ui);
                 ui.add_space(theme::SP_3);
                 match self.tab {
