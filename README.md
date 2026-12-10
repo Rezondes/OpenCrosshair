@@ -117,6 +117,7 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/config/hotkey.rs` | Keys, every binding and where it is stored |
 | `src/config/sonar.rs` | Sonar settings |
 | `src/config/share.rs` | Share codes |
+| `src/config/limits.rs` | Types that clamp the crosshair scale, zoom, lens sizes, pixel grid and layer and keyframe counts while a share code or config file is read |
 | `src/cs_code.rs` | Counter-Strike crosshair code decoder and its mapping onto a crosshair |
 | `src/render.rs` | CPU rendering (tiny-skia) |
 | `src/render/crosshair.rs` | Crosshair, image and layer drawing, adaptive colors, animation pace |

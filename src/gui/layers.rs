@@ -271,9 +271,9 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
                     ui.label(t("Cells", "Zellen")).on_hover_text(t("Width and height of the grid. Cells outside a smaller grid are lost.", "Breite und Höhe des Rasters. Zellen außerhalb eines kleineren Rasters gehen verloren."));
                     ui.horizontal(|ui| {
                         let (mut w, mut h) = (art.width, art.height);
-                        ui.add(egui::DragValue::new(&mut w).range(config::GRID_SIDE));
+                        w.edit(|v| ui.add(egui::DragValue::new(v).range(config::GRID_SIDE)));
                         ui.label("x");
-                        ui.add(egui::DragValue::new(&mut h).range(config::GRID_SIDE));
+                        h.edit(|v| ui.add(egui::DragValue::new(v).range(config::GRID_SIDE)));
                         if (w, h) != (art.width, art.height) {
                             art.resize(w, h);
                         }
@@ -323,7 +323,7 @@ fn pixel_editor(ui: &mut Ui, art: &mut PixelArt, paint: &mut Rgba) {
         });
         ui.label(RichText::new(t("Left button paints, right button erases.", "Linke Maustaste malt, rechte radiert.")).small().color(theme::TEXT_MUTED));
         ui.add_space(theme::SP_1);
-        let (w, h) = (art.width as usize, art.height as usize);
+        let (w, h) = (art.width.get() as usize, art.height.get() as usize);
         let cell = (ui.available_width() / w.max(h) as f32).floor().clamp(4.0, 20.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(cell * w as f32, cell * h as f32), Sense::click_and_drag());
         let mut cells = art.rgba();

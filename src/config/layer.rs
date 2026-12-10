@@ -26,8 +26,8 @@ pub enum Shape {
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct PixelArt {
-    pub width: u32,
-    pub height: u32,
+    pub width: GridSide,
+    pub height: GridSide,
     /// Screen pixels per cell side, at scale 1.
     pub pixel: u32,
     /// `width * height` RGBA cells (not premultiplied), row by row, base64: at most
@@ -37,7 +37,7 @@ pub struct PixelArt {
 
 impl Default for PixelArt {
     fn default() -> Self {
-        Self { width: 8, height: 8, pixel: 2, cells: STANDARD.encode([0u8; 8 * 8 * 4]) }
+        Self { width: GridSide::new(8), height: GridSide::new(8), pixel: 2, cells: STANDARD.encode([0u8; 8 * 8 * 4]) }
     }
 }
 
@@ -45,7 +45,7 @@ impl PixelArt {
     /// The cells as RGBA bytes, row by row; all clear if they do not fit the grid.
     /// Call on a sanitized grid only.
     pub fn rgba(&self) -> Vec<u8> {
-        let n = self.width as usize * self.height as usize * 4;
+        let n = self.width.get() as usize * self.height.get() as usize * 4;
         STANDARD.decode(&self.cells).ok().filter(|b| b.len() == n).unwrap_or_else(|| vec![0; n])
     }
 
@@ -54,15 +54,16 @@ impl PixelArt {
     }
 
     /// Changes the grid size, keeping the cells that still fit, from the top left.
-    pub fn resize(&mut self, width: u32, height: u32) {
-        let (old, w) = (self.rgba(), self.width as usize);
+    pub fn resize(&mut self, new_width: GridSide, new_height: GridSide) {
+        let (width, height) = (new_width.get(), new_height.get());
+        let (old, w) = (self.rgba(), self.width.get() as usize);
         let mut cells = vec![0; width as usize * height as usize * 4];
-        for y in 0..height.min(self.height) as usize {
-            let n = width.min(self.width) as usize * 4;
+        for y in 0..height.min(self.height.get()) as usize {
+            let n = width.min(self.width.get()) as usize * 4;
             let (from, to) = (y * w * 4, y * width as usize * 4);
             cells[to..to + n].copy_from_slice(&old[from..from + n]);
         }
-        (self.width, self.height) = (width, height);
+        (self.width, self.height) = (new_width, new_height);
         self.set_rgba(&cells);
     }
 }
@@ -126,13 +127,13 @@ pub struct Animation {
     /// Eases in and out of every keyframe instead of moving at a constant speed.
     pub ease: bool,
     /// In any order, so editing a time never moves the selection.
-    pub keyframes: Vec<Keyframe>,
+    pub keyframes: BoundedVec<Keyframe, MAX_KEYFRAMES>,
 }
 
 impl Default for Animation {
     /// A gentle pulse, so turning it on shows at once that it plays.
     fn default() -> Self {
-        Self { length_ms: 1000, ease: true, keyframes: vec![Keyframe::default(), Keyframe { at_ms: 500, scale: 1.5, ..Keyframe::default() }] }
+        Self { length_ms: 1000, ease: true, keyframes: vec![Keyframe::default(), Keyframe { at_ms: 500, scale: 1.5, ..Keyframe::default() }].into() }
     }
 }
 
@@ -174,8 +175,7 @@ impl Animation {
 
     fn sanitize(&mut self) {
         self.length_ms = clamp_to(self.length_ms, &LOOP_MS);
-        self.keyframes.truncate(MAX_KEYFRAMES);
-        for k in &mut self.keyframes {
+        for k in self.keyframes.iter_mut() {
             k.at_ms = k.at_ms.min(*LOOP_MS.end());
             k.offset_x = clamp_to(k.offset_x, &KEY_OFFSET);
             k.offset_y = clamp_to(k.offset_y, &KEY_OFFSET);
@@ -246,7 +246,7 @@ impl Layer {
     pub fn shape_reach(&self) -> u32 {
         match &self.shape {
             Shape::Rect { width, height } => (*width).max(*height).div_ceil(2) + self.outline.width(),
-            Shape::Pixels(a) => (a.width.max(a.height) * a.pixel).div_ceil(2),
+            Shape::Pixels(a) => (a.width.get().max(a.height.get()) * a.pixel).div_ceil(2),
             _ => self.part().map_or(0, |c| c.reach()),
         }
     }
@@ -255,7 +255,7 @@ impl Layer {
     /// unturned, in any pose: every pose lies between two keyframes, so the largest
     /// keyframe covers it, and the pixmap keeps its size while the layer moves.
     pub(super) fn reach(&self) -> u32 {
-        let keys = self.animation.iter().flat_map(|a| &a.keyframes);
+        let keys = self.animation.iter().flat_map(|a| a.keyframes.iter());
         std::iter::once(&Keyframe::default())
             .chain(keys)
             .map(|k| {
@@ -327,8 +327,6 @@ impl Layer {
                 *height = clamp_to(*height, &RECT_SIDE);
             }
             Shape::Pixels(a) => {
-                a.width = clamp_to(a.width, &GRID_SIDE);
-                a.height = clamp_to(a.height, &GRID_SIDE);
                 a.pixel = clamp_to(a.pixel, &PIXEL_SIZE);
                 // Cells that do not fit the grid are cleared.
                 let cells = a.rgba();
@@ -361,7 +359,8 @@ mod tests {
             layers: vec![
                 Layer { name: "Ring".into(), shape: Shape::Ring { radius: 20, thickness: 2 }, offset_x: -7, rotation: 30.0, opacity: 0.5, animation: Some(Animation::default()), ..Layer::default() },
                 Layer { visible: false, shape: Shape::Rect { width: 9, height: 3 }, color: [255, 0, 0, 128], ..Layer::default() },
-            ],
+            ]
+            .into(),
             ..Crosshair::default()
         };
         assert_eq!(Crosshair::from_share_code(&c.to_share_code()).unwrap(), c);
@@ -380,8 +379,8 @@ mod tests {
             ..Layer::default()
         };
         let wild = Keyframe { at_ms: u32::MAX, offset_x: i32::MAX, offset_y: i32::MIN, rotation: f32::INFINITY, scale: 1e9, opacity: -3.0 };
-        let huge = Layer { animation: Some(Animation { length_ms: 0, ease: true, keyframes: vec![wild; 40] }), ..huge };
-        let mut c = Crosshair { scale: *SCALE.end(), layers: vec![huge; 40], ..Crosshair::default() };
+        let huge = Layer { animation: Some(Animation { length_ms: 0, ease: true, keyframes: vec![wild; 40].into() }), ..huge };
+        let mut c = Crosshair { scale: Scale::new(*SCALE.end()), layers: vec![huge; 40].into(), ..Crosshair::default() };
         c.sanitize();
         assert_eq!(c.layers.len(), MAX_LAYERS);
         let a = c.layers[0].animation.as_ref().unwrap();
@@ -392,25 +391,25 @@ mod tests {
         assert_eq!(l.shape, Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() });
         assert_eq!((l.offset_x, l.offset_y, l.rotation, l.opacity), (*LAYER_OFFSET.start(), *LAYER_OFFSET.end(), 0.0, 1.0));
         assert_eq!((l.outline.thickness, l.name.chars().count()), (*OUTLINE.end(), 32));
-        assert!(c.reach() as f32 * c.scale <= MAX_SCALED_REACH + 0.5, "scale capped: {}", c.scale);
+        assert!(c.reach() as f32 * c.scale.get() <= MAX_SCALED_REACH + 0.5, "scale capped: {}", c.scale.get());
         assert!(c.reach() as f32 <= MAX_SCALED_REACH, "a layer at every limit fits unscaled");
         assert!(!c.animated(), "too big to redraw for every frame: {} px", c.frame_pixels());
     }
 
     #[test]
     fn pixel_art_keeps_its_cells_only_when_they_fit_the_grid() {
-        let mut art = PixelArt { width: 2, height: 1, ..PixelArt::default() };
+        let mut art = PixelArt { width: GridSide::new(2), height: GridSide::new(1), ..PixelArt::default() };
         art.set_rgba(&[1, 2, 3, 4, 5, 6, 7, 8]);
-        let shared = Crosshair { layers: vec![Layer { shape: Shape::Pixels(art.clone()), ..Layer::default() }], ..Crosshair::default() };
+        let shared = Crosshair { layers: vec![Layer { shape: Shape::Pixels(art.clone()), ..Layer::default() }].into(), ..Crosshair::default() };
         assert_eq!(Crosshair::from_share_code(&shared.to_share_code()).unwrap(), shared, "pixel art is shared");
-        let mut l = Layer { shape: Shape::Pixels(PixelArt { width: 999, height: 0, pixel: 99, ..art.clone() }), ..Layer::default() };
+        let mut l = Layer { shape: Shape::Pixels(PixelArt { width: GridSide::new(999), height: GridSide::new(0), pixel: 99, ..art.clone() }), ..Layer::default() };
         l.sanitize();
         let Shape::Pixels(a) = &l.shape else { unreachable!() };
-        assert_eq!((a.width, a.height, a.pixel), (*GRID_SIDE.end(), 1, *PIXEL_SIZE.end()));
+        assert_eq!((a.width.get(), a.height.get(), a.pixel), (*GRID_SIDE.end(), 1, *PIXEL_SIZE.end()));
         assert_eq!(a.rgba(), vec![0; 32 * 4], "cells of another size are cleared");
-        art.resize(3, 2);
+        art.resize(GridSide::new(3), GridSide::new(2));
         assert_eq!(art.rgba(), [[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0], [0; 12]].concat(), "kept from the top left");
-        art.resize(1, 1);
+        art.resize(GridSide::new(1), GridSide::new(1));
         assert_eq!(art.rgba(), [1, 2, 3, 4]);
     }
 
@@ -418,7 +417,7 @@ mod tests {
     fn an_animation_moves_between_keyframes_and_loops_without_a_jump() {
         let key = |at_ms, offset_x, scale| Keyframe { at_ms, offset_x, scale, ..Keyframe::default() };
         // Out of order on purpose: the order in the list does not count.
-        let a = Animation { length_ms: 1000, ease: false, keyframes: vec![key(500, 10, 2.0), key(0, 0, 1.0)] };
+        let a = Animation { length_ms: 1000, ease: false, keyframes: vec![key(500, 10, 2.0), key(0, 0, 1.0)].into() };
         assert_eq!(a.pose(0), key(0, 0, 1.0), "on a keyframe: exactly it");
         assert_eq!(a.pose(500), key(500, 10, 2.0));
         assert_eq!(a.pose(250), key(250, 5, 1.5), "half way");
@@ -426,15 +425,15 @@ mod tests {
         assert_eq!(a.pose(1000), a.pose(0), "the loop starts over");
         assert_eq!(a.pose(3250), a.pose(250));
         // Not starting at 0: before the first keyframe it comes from the last.
-        let late = Animation { keyframes: vec![key(200, 0, 1.0), key(600, 8, 1.0)], ..a.clone() };
+        let late = Animation { keyframes: vec![key(200, 0, 1.0), key(600, 8, 1.0)].into(), ..a.clone() };
         // From 8 at 600 to 0 at 1200 (the 200 of the next loop): time 0 is 1000, 400 of 600 ms on.
         assert_eq!(late.pose(0).offset_x, 3);
         let eased = Animation { ease: true, ..a.clone() };
         assert_eq!(eased.pose(250).offset_x, 5, "ease meets linear half way");
         assert!(eased.pose(100).scale < a.pose(100).scale, "and is slower near a keyframe");
-        let one = Animation { keyframes: vec![key(300, 7, 0.5)], ..a.clone() };
+        let one = Animation { keyframes: vec![key(300, 7, 0.5)].into(), ..a.clone() };
         assert_eq!((one.pose(0).offset_x, one.pose(900).scale), (7, 0.5), "one keyframe holds still");
-        let none = Animation { keyframes: vec![], ..a.clone() };
+        let none = Animation { keyframes: vec![].into(), ..a.clone() };
         assert_eq!(none.pose(400), Keyframe { at_ms: 400, ..Keyframe::default() }, "no keyframe: the layer as it is");
 
         // A loop shortened past a keyframe ends on it, and keeps it for when it grows again.
@@ -450,17 +449,17 @@ mod tests {
     #[test]
     fn a_shown_pose_changes_only_the_copy() {
         let key = |at_ms, offset_x, rotation, scale, opacity| Keyframe { at_ms, offset_x, offset_y: 0, rotation, scale, opacity };
-        let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0, 0.0, 1.0, 1.0), key(500, 20, 90.0, 2.0, 0.5)] };
+        let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0, 0.0, 1.0, 1.0), key(500, 20, 90.0, 2.0, 0.5)].into() };
         let moving = Layer { shape: Shape::Rect { width: 4, height: 2 }, offset_x: 3, rotation: 10.0, opacity: 0.8, animation: Some(animation), ..Layer::default() };
         let still = Layer { shape: Shape::Dot { size: 3 }, ..Layer::default() };
-        let c = Crosshair { layers: vec![moving, still.clone()], ..Crosshair::default() };
+        let c = Crosshair { layers: vec![moving, still.clone()].into(), ..Crosshair::default() };
         assert!(c.animated());
         let shown = c.at(500);
         let l = &shown.layers[0];
         assert_eq!((l.offset_x, l.rotation, l.opacity, &l.shape), (23, 100.0, 0.4, &Shape::Rect { width: 8, height: 4 }));
         assert!(l.animation.is_none() && shown.layers[1] == still && !shown.animated());
         assert_eq!(c.layers[0].offset_x, 3, "the stored layer keeps its values");
-        let hidden = Crosshair { layers: vec![Layer { visible: false, ..c.layers[0].clone() }], ..c.clone() };
+        let hidden = Crosshair { layers: vec![Layer { visible: false, ..c.layers[0].clone() }].into(), ..c.clone() };
         assert!(!hidden.animated(), "a hidden layer does not redraw anything");
     }
 }

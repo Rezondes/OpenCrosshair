@@ -269,7 +269,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensPosition, LensShape, Smoothing};
+    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensPosition, LensRadius, LensShape, Smoothing, ZoomFactor};
     use crate::render;
 
     /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn sharpening_leaves_a_flat_area_alone_and_lifts_an_edge() {
-        let filter = Lens { radius: 30, border: 0, ..Lens::default() };
+        let filter = Lens { radius: LensRadius::new(30), border: 0, ..Lens::default() };
         let grade = ColorGrade { sharpness: 1.2, ..ColorGrade::NEUTRAL };
         let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), motion: None, grade, levels: (0.0, 1.0), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn edges_leave_a_flat_area_alone_and_outline_an_edge() {
-        let filter = Lens { radius: 30, border: 0, ..Lens::default() };
+        let filter = Lens { radius: LensRadius::new(30), border: 0, ..Lens::default() };
         let grade = ColorGrade { edges: 1.0, ..ColorGrade::NEUTRAL };
         let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), motion: None, grade, levels: (0.0, 1.0), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));
@@ -355,7 +355,7 @@ mod tests {
     fn zoom_smoothing_blends_a_diagonal_edge_only_when_on() {
         // Black below the diagonal, white above it.
         let blended = |smoothing| {
-            let zoom = Lens { radius: 60, border: 0, factor: 4.0, smoothing, ..Lens::default() };
+            let zoom = Lens { radius: LensRadius::new(60), border: 0, factor: ZoomFactor::new(4.0), smoothing, ..Lens::default() };
             let p = Pipeline { zoom: Some(&zoom), invert: None, filter: None, motion: None, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 };
             let sizes = p.sizes((1280, 720));
             let (cw, ch) = sizes.cap;
@@ -370,9 +370,9 @@ mod tests {
 
     #[test]
     fn motion_lens_marks_only_changed_pixels_alone_and_with_the_other_lenses() {
-        let motion = Lens { radius: 30, border: 0, ..Lens::default() }; // magenta, sensitivity 90 %
-        let other = Lens { radius: 30, border: 0, ..Lens::default() };
-        let zoom = Lens { radius: 60, border: 0, factor: 3.0, ..Lens::default() };
+        let motion = Lens { radius: LensRadius::new(30), border: 0, ..Lens::default() }; // magenta, sensitivity 90 %
+        let other = Lens { radius: LensRadius::new(30), border: 0, ..Lens::default() };
+        let zoom = Lens { radius: LensRadius::new(60), border: 0, factor: ZoomFactor::new(3.0), ..Lens::default() };
         let alone = Pipeline { zoom: None, invert: None, filter: None, motion: Some(&motion), grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0), opacity: 1.0 };
         let (cw, ch) = alone.sizes((1280, 720)).cap;
         let gray = [100u8, 100, 100, 255].repeat((cw * ch) as usize);
@@ -415,12 +415,12 @@ mod tests {
     #[test]
     fn gpu_matches_the_cpu_lenses() {
         let mut cfg = Config::default(); // zoom 3x circle 150 with a border
-        cfg.zoom.factor = 2.5;
-        cfg.invert = Lens { shape: LensShape::Rect, half_width: 40, half_height: 25, border: 2, border_color: [255, 0, 0, 255], ..cfg.invert };
-        cfg.filter = Lens { radius: 90, border: 1, ..cfg.filter };
+        cfg.zoom.factor = ZoomFactor::new(2.5);
+        cfg.invert = Lens { shape: LensShape::Rect, half_width: LensRadius::new(40), half_height: LensRadius::new(25), border: 2, border_color: [255, 0, 0, 255], ..cfg.invert };
+        cfg.filter = Lens { radius: LensRadius::new(90), border: 1, ..cfg.filter };
         cfg.filter.shape = LensShape::Circle;
         // Without a previous frame the motion lens shows only its border, as on the CPU.
-        cfg.motion = Lens { shape: LensShape::Rect, half_width: 50, half_height: 30, border: 1, border_color: [0, 255, 0, 255], ..cfg.motion };
+        cfg.motion = Lens { shape: LensShape::Rect, half_width: LensRadius::new(50), half_height: LensRadius::new(30), border: 1, border_color: [0, 255, 0, 255], ..cfg.motion };
         let grade = ColorGrade { auto_levels: true, contrast: 1.3, brightness: 0.05, gamma: 1.35, saturation: 1.4, ..ColorGrade::NEUTRAL };
         let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), motion: Some(&cfg.motion), grade, levels: (0.1, 0.8), opacity: 1.0 };
         let sizes = p.sizes((1280, 720));

@@ -437,7 +437,7 @@ fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {
             "Scales the whole crosshair: lines, dot, circle, outlines and image.",
             "Skaliert das ganze Crosshair: Linien, Punkt, Kreis, Umrandungen und Bild.",
         ));
-        ui.add(egui::Slider::new(&mut c.scale, config::SCALE).suffix("x").step_by(0.05));
+        c.scale.edit(|v| ui.add(egui::Slider::new(v, config::SCALE).suffix("x").step_by(0.05)));
         ui.end_row();
         ui.label(t("Rotation", "Drehung"));
         ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));

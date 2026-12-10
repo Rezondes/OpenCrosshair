@@ -406,7 +406,7 @@ impl GpuLens {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ColorGrade, Config, Crosshair, LensPosition};
+    use crate::config::{ColorGrade, Config, Crosshair, LensPosition, LensRadius};
     use crate::render;
 
     /// Runs the real path on this machine's desktop without ever showing the window.
@@ -424,7 +424,7 @@ mod tests {
         cfg.filter.border = 1;
         let mut samples = 0;
         for i in 0..40 {
-            cfg.zoom.radius = if i < 20 { 150 } else { 600 };
+            cfg.zoom.radius = LensRadius::new(if i < 20 { 150 } else { 600 });
             // Every other ten frames in a corner: the window moves and resizes off the center.
             cfg.zoom.position = if i % 20 < 10 { LensPosition::Center } else { LensPosition::BottomRight };
             let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), motion: Some(&cfg.motion), grade: ColorGrade { sharpness: 1.0, ..cfg.grade }, levels: (0.0, 1.0), opacity: 1.0 };

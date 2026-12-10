@@ -9,7 +9,7 @@
 mod gpu;
 mod win;
 
-use crate::config::{self, Config, Hotkey, KeyMode, Lens};
+use crate::config::{self, Config, Hotkey, KeyMode, Lens, ZoomFactor};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State, Status};
 use crate::render::{self, Pipeline};
@@ -122,7 +122,7 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     }
     if fired(&h.zoom_step) {
         let mut look = st.cfg.lenses();
-        look.zoom.factor = config::next_zoom_step(look.zoom.factor, &look.zoom.steps);
+        look.zoom.factor = ZoomFactor::new(config::next_zoom_step(look.zoom.factor.get(), &look.zoom.steps));
         st.cfg.set_lenses(look);
         st.mark_changed();
     }
@@ -130,7 +130,7 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     if notches != 0 {
         let mut look = st.cfg.lenses();
         let z = &mut look.zoom;
-        z.factor = (z.factor + 0.25 * notches as f32).clamp(*config::ZOOM_FACTOR.start(), *config::ZOOM_FACTOR.end());
+        z.factor = ZoomFactor::new(z.factor.get() + 0.25 * notches as f32);
         st.cfg.set_lenses(look);
         st.mark_changed();
     }
@@ -492,9 +492,9 @@ pub fn run(shared: Arc<Shared>) {
         // Display only: the copy in `held` changes, the config keeps the target.
         // Sizes and the shader both read this factor, so the capture always covers it.
         let glide_ms = if cfg.smooth_zoom { ZOOM_GLIDE_MS } else { 0 };
-        zoom_shown = held[0].map(|z| zoom_shown.map_or(z.factor, |now| glide_toward(now, z.factor, dt, glide_ms)));
+        zoom_shown = held[0].map(|z| zoom_shown.map_or(z.factor.get(), |now| glide_toward(now, z.factor.get(), dt, glide_ms)));
         if let (Some(z), Some(f)) = (&mut held[0], zoom_shown) {
-            z.factor = f;
+            z.factor = ZoomFactor::new(f);
         }
         let pipeline = Pipeline { zoom: held[0].as_ref(), invert: held[1].as_ref(), filter: held[2].as_ref(), motion: held[3].as_ref(), opacity: fade, ..on };
         // While zooming, the lens draws the crosshair magnified. Over the screen center it

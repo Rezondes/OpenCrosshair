@@ -3,7 +3,7 @@
 
 use super::{App, card_full, card_title, color, reset_button, slider};
 use super::pages::hint;
-use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Hotkey, KeyMode, Lens, LensLook, LensPosition, LensShape, MotionPause, Smoothing, ZoomSteps};
+use crate::config::{self, Bind, ColorGrade, ColorVision, Config, Hotkey, KeyMode, Lens, LensLook, LensPosition, LensRadius, LensShape, MotionPause, Smoothing, ZoomSteps};
 use crate::i18n::t;
 use crate::input;
 use crate::render;
@@ -203,13 +203,15 @@ fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4], on: bool, chang
 }
 
 /// Slider over a half size that shows and takes the full size (2 x half + 1 pixels).
-fn full_size_slider(ui: &mut Ui, label: &str, half: &mut u32) {
+fn full_size_slider(ui: &mut Ui, label: &str, half: &mut LensRadius) {
     ui.label(label);
-    let slider = egui::Slider::new(half, config::LENS_RADIUS)
-        .suffix(" px")
-        .custom_formatter(|v, _| format!("{}", 2.0 * v + 1.0))
-        .custom_parser(|s| s.trim().parse::<f64>().ok().map(|v| ((v - 1.0) / 2.0).round()));
-    ui.add(slider);
+    half.edit(|half| {
+        let slider = egui::Slider::new(half, config::LENS_RADIUS)
+            .suffix(" px")
+            .custom_formatter(|v, _| format!("{}", 2.0 * v + 1.0))
+            .custom_parser(|s| s.trim().parse::<f64>().ok().map(|v| ((v - 1.0) / 2.0).round()));
+        ui.add(slider)
+    });
     ui.end_row();
 }
 
@@ -225,7 +227,7 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, bind: Bind) {
         match lens.shape {
             LensShape::Circle => {
                 ui.label(t("Radius", "Radius"));
-                ui.add(egui::Slider::new(&mut lens.radius, config::LENS_RADIUS).suffix(" px"));
+                lens.radius.edit(|v| ui.add(egui::Slider::new(v, config::LENS_RADIUS).suffix(" px")));
                 ui.end_row();
             }
             LensShape::Rect => {
@@ -235,7 +237,7 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, bind: Bind) {
         }
         if zoom {
             ui.label(t("Magnification", "Vergrößerung"));
-            ui.add(egui::Slider::new(&mut lens.factor, config::ZOOM_FACTOR).suffix("x").step_by(0.25));
+            lens.factor.edit(|v| ui.add(egui::Slider::new(v, config::ZOOM_FACTOR).suffix("x").step_by(0.25)));
             ui.end_row();
             ui.label(t("Smoothing", "Glättung"));
             let modes = [
@@ -275,7 +277,7 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, bind: Bind) {
             ui.end_row();
             if lens.position != LensPosition::Center {
                 ui.label(t("Distance to the edge", "Abstand zum Rand"));
-                ui.add(egui::Slider::new(&mut lens.margin, config::LENS_MARGIN).suffix(" px"));
+                lens.margin.edit(|v| ui.add(egui::Slider::new(v, config::LENS_MARGIN).suffix(" px")));
                 ui.end_row();
             }
         }

@@ -53,7 +53,7 @@ fn padded(l: &Lens) -> (i32, i32) {
 pub fn zoom_at(z: &Lens, max_half: (i32, i32)) -> (i32, i32) {
     let (dx, dy) = z.position.direction();
     let (w, h) = padded(z);
-    let room = |half: i32, w: i32| (half - z.margin as i32 - w).max(0);
+    let room = |half: i32, w: i32| (half - z.margin.get() as i32 - w).max(0);
     (dx * room(max_half.0, w), dy * room(max_half.1, h))
 }
 
@@ -80,7 +80,7 @@ impl Pipeline<'_> {
     }
 
     pub fn factor(&self) -> f32 {
-        self.zoom.map_or(1.0, |z| z.factor)
+        self.zoom.map_or(1.0, |z| z.factor.get())
     }
 
     /// What the lenses need around the center, at most `max_half` (half the monitor) each way.
@@ -361,7 +361,7 @@ pub fn lens_outlines(lenses: &[(&Lens, (i32, i32), Rgba)], max_half: (i32, i32))
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, Crosshair};
+    use crate::config::{Config, Crosshair, LensMargin, LensRadius};
 
     const SCREEN: (i32, i32) = (1280, 720);
 
@@ -385,7 +385,7 @@ mod tests {
     fn invert_then_zoom() {
         let mut cfg = Config::default(); // zoom 3x, radius 150
         cfg.zoom.border = 0;
-        cfg.invert.radius = 30;
+        cfg.invert.radius = LensRadius::new(30);
         let (out, m, _) = run(&pipe(Some(&cfg.zoom), Some(&cfg.invert), None), None);
         assert_eq!(px(&out, m, m), [0, 0, 0, 255], "white center, inverted");
         assert_eq!(px(&out, m + 1, m), [0, 0, 0, 255], "zoom 3x spreads the center pixel");
@@ -394,14 +394,14 @@ mod tests {
         assert_eq!(px(&out, 0, 0)[3], 0, "outside both lenses stays transparent");
 
         // An inversion wider than the zoom lens continues 1:1 around it.
-        cfg.invert.radius = 200;
+        cfg.invert.radius = LensRadius::new(200);
         let (out, m, _) = run(&pipe(Some(&cfg.zoom), Some(&cfg.invert), None), None);
         assert_eq!(px(&out, m + 180, m), [155, 155, 155, 255]);
     }
 
     #[test]
     fn rectangles_cover_their_half_sizes() {
-        let l = Lens { shape: LensShape::Rect, half_width: 40, half_height: 10, border: 0, ..Lens::default() };
+        let l = Lens { shape: LensShape::Rect, half_width: LensRadius::new(40), half_height: LensRadius::new(10), border: 0, ..Lens::default() };
         let (out, mx, my) = run(&pipe(None, Some(&l), None), None);
         assert_eq!((out.width(), out.height()), (2 * 42 + 1, 2 * 12 + 1));
         assert_eq!(px(&out, mx + 40, my + 10), [155, 155, 155, 255], "corner pixel is inside");
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn sizes_stop_at_the_monitor() {
-        let l = Lens { radius: 2000, ..Lens::default() };
+        let l = Lens { radius: LensRadius::new(2000), ..Lens::default() };
         let s = pipe(Some(&l), None, None).sizes(SCREEN);
         assert_eq!(s.out, (2 * 1280 + 1, 2 * 720 + 1));
         assert_eq!(s.cap, (2 * 668 + 1, 2 * 668 + 1), "2000 / 3x, rounded up, plus one");
@@ -423,8 +423,8 @@ mod tests {
     #[test]
     fn a_moved_zoom_shows_the_center_in_its_corner() {
         let mut cfg = Config::default(); // zoom 3x radius 150
-        cfg.zoom = Lens { border: 0, position: crate::config::LensPosition::TopRight, margin: 20, ..cfg.zoom };
-        cfg.invert.radius = 30;
+        cfg.zoom = Lens { border: 0, position: crate::config::LensPosition::TopRight, margin: LensMargin::new(20), ..cfg.zoom };
+        cfg.invert.radius = LensRadius::new(30);
         let p = pipe(Some(&cfg.zoom), Some(&cfg.invert), None);
         let s = p.sizes(SCREEN);
         assert_eq!(s.zoom_at, (1280 - 20 - 152, -(720 - 20 - 152)), "20 px from the edges, 2 px padding included");
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn borders_sit_just_outside_and_scale_inside_the_zoom() {
         let mut cfg = Config::default(); // zoom 3x radius 150, border 2
-        cfg.invert = Lens { radius: 20, border: 1, border_color: [255, 0, 0, 255], ..cfg.invert };
+        cfg.invert = Lens { radius: LensRadius::new(20), border: 1, border_color: [255, 0, 0, 255], ..cfg.invert };
         let (out, m, _) = run(&pipe(Some(&cfg.zoom), Some(&cfg.invert), None), None);
         assert_eq!(px(&out, m + 151, m), [200, 200, 200, 200], "zoom border: white at 200 alpha, premultiplied");
         assert_eq!(px(&out, m + 150, m)[3], 255, "lens content up to the edge");
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn filter_grades_only_its_area() {
-        let filter = Lens { radius: 20, border: 0, ..Lens::default() };
+        let filter = Lens { radius: LensRadius::new(20), border: 0, ..Lens::default() };
         let mut p = pipe(None, None, Some(&filter));
         p.grade = ColorGrade { gamma: 2.0, ..ColorGrade::NEUTRAL };
         let (out, m, _) = run(&p, None);
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn the_motion_lens_alone_draws_only_its_border_on_the_cpu() {
-        let motion = Lens { radius: 20, border: 1, border_color: [255, 0, 0, 255], ..Lens::default() };
+        let motion = Lens { radius: LensRadius::new(20), border: 1, border_color: [255, 0, 0, 255], ..Lens::default() };
         let (out, m, _) = run(&Pipeline { motion: Some(&motion), ..pipe(None, None, None) }, None);
         assert_eq!(out.width(), 2 * 23 + 1, "sized for the lens and its border");
         assert_eq!(px(&out, m, m)[3], 0, "no marks without the GPU");

@@ -149,12 +149,13 @@ fn layer(l: &Layer, turn: f32) -> Pixmap {
         }
         Shape::Pixels(art) => {
             // One pixel per cell, scaled up with nearest: every cell stays a sharp square.
-            let mut cells = Pixmap::new(art.width, art.height).expect("grid is clamped");
+            let (w, h) = (art.width.get(), art.height.get());
+            let mut cells = Pixmap::new(w, h).expect("grid is clamped");
             for (px, c) in cells.pixels_mut().iter_mut().zip(art.rgba().as_chunks::<4>().0) {
                 *px = ColorU8::from_rgba(c[0], c[1], c[2], c[3]).premultiply();
             }
             let p = art.pixel as f32;
-            let t = Transform::from_translate(-(art.width as f32) / 2.0, -(art.height as f32) / 2.0).post_scale(p, p).post_concat(at(art.width * art.pixel, art.height * art.pixel));
+            let t = Transform::from_translate(-(w as f32) / 2.0, -(h as f32) / 2.0).post_scale(p, p).post_concat(at(w * art.pixel, h * art.pixel));
             pm.draw_pixmap(0, 0, cells.as_ref(), &PixmapPaint { quality: FilterQuality::Nearest, ..PixmapPaint::default() }, t, None);
         }
         _ => {}
@@ -272,6 +273,7 @@ pub fn crosshair_at(c: &Crosshair, t_ms: u64) -> Pixmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{GridSide, Scale};
 
     #[test]
     fn crosshair_center_and_arms() {
@@ -357,14 +359,14 @@ mod tests {
             (m..pm.width() as i32).rev().find(|&x| px(&pm, x, m)[3] > 0).unwrap() + 1 - m
         };
         let c = Crosshair::default();
-        let big = Crosshair { scale: 2.0, ..c.clone() };
+        let big = Crosshair { scale: Scale::new(2.0), ..c.clone() };
         assert_eq!(reach(&big), 2 * reach(&c));
         assert_eq!(crosshair(&big).width() % 2, 1, "odd side keeps the middle pixel");
     }
 
     /// A crosshair with only `layers`.
     fn only(layers: Vec<crate::config::Layer>) -> Crosshair {
-        Crosshair { lines: crate::config::Lines { enabled: false, ..Default::default() }, layers, ..Crosshair::default() }
+        Crosshair { lines: crate::config::Lines { enabled: false, ..Default::default() }, layers: layers.into(), ..Crosshair::default() }
     }
 
     #[test]
@@ -390,7 +392,7 @@ mod tests {
         let off = Outline { enabled: false, ..Outline::default() };
         // 1 px square 10 right; turned 90 degrees clockwise at 2x it is 2 px wide, 20 below.
         let dot = Layer { shape: Shape::Rect { width: 1, height: 1 }, color: [255, 0, 0, 255], outline: off, offset_x: 10, ..Layer::default() };
-        let pm = crosshair(&Crosshair { rotation: 90.0, scale: 2.0, ..only(vec![dot]) });
+        let pm = crosshair(&Crosshair { rotation: 90.0, scale: Scale::new(2.0), ..only(vec![dot]) });
         let m = pm.width() as i32 / 2;
         // Even size: centered on the pixel corner, so it covers m - 1 and m.
         for (x, y) in [(m - 1, m + 19), (m, m + 19), (m - 1, m + 20), (m, m + 20)] {
@@ -401,9 +403,9 @@ mod tests {
 
         // A layer at the offset and size limits is not cut off at 2x.
         let cross = Layer { shape: Shape::Cross { length: 100, thickness: 2, gap: 100 }, outline: Outline { thickness: 1, ..off }, offset_x: 150, ..Layer::default() };
-        let mut c = Crosshair { scale: 2.0, ..only(vec![Layer { outline: Outline { enabled: true, ..cross.outline }, ..cross }]) };
+        let mut c = Crosshair { scale: Scale::new(2.0), ..only(vec![Layer { outline: Outline { enabled: true, ..cross.outline }, ..cross }]) };
         c.sanitize();
-        assert_eq!(c.scale, 2.0);
+        assert_eq!(c.scale.get(), 2.0);
         let pm = crosshair(&c);
         let m = pm.width() as i32 / 2;
         let last = (m..pm.width() as i32).rev().find(|&x| px(&pm, x, m)[3] > 0).unwrap();
@@ -417,7 +419,7 @@ mod tests {
         use crate::config::{Layer, PixelArt};
         let (red, green, blue, clear) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]);
         let art = |width, height, pixel, cells: &[[u8; 4]]| {
-            let mut a = PixelArt { width, height, pixel, ..PixelArt::default() };
+            let mut a = PixelArt { width: GridSide::new(width), height: GridSide::new(height), pixel, ..PixelArt::default() };
             a.set_rgba(&cells.concat());
             Layer { shape: Shape::Pixels(a), ..Layer::default() }
         };
@@ -450,13 +452,13 @@ mod tests {
     fn animation_frame_times() {
         use crate::config::{Animation, ImageLayer, Keyframe, Layer, MAX_FRAME_PIXELS, PixelArt};
         let key = |at_ms, rotation| Keyframe { at_ms, offset_x: 150, offset_y: -150, rotation, scale: 2.0, opacity: 0.7 };
-        let spin = Animation { length_ms: 1000, ease: true, keyframes: vec![key(0, 0.0), key(500, 45.0)] };
+        let spin = Animation { length_ms: 1000, ease: true, keyframes: vec![key(0, 0.0), key(500, 45.0)].into() };
         let mut noise = Pixmap::new(256, 256).unwrap();
         for (i, b) in noise.data_mut().iter_mut().enumerate() {
             *b = (i * 7919 % 251) as u8 | 3;
         }
         let image = ImageLayer::from_png(&noise.encode_png().unwrap()).unwrap();
-        let cells = PixelArt { width: 32, height: 32, pixel: 8, ..PixelArt::default() };
+        let cells = PixelArt { width: GridSide::new(32), height: GridSide::new(32), pixel: 8, ..PixelArt::default() };
         let shapes = [
             Shape::Cross { length: 100, thickness: 50, gap: 100 },
             Shape::Ring { radius: 100, thickness: 50 },
@@ -468,12 +470,12 @@ mod tests {
         for shape in shapes {
             for count in [1, 16] {
                 let l = Layer { shape: shape.clone(), offset_x: 150, offset_y: 150, rotation: 10.0, opacity: 0.8, animation: Some(spin.clone()), ..Layer::default() };
-                let mut c = Crosshair { rotation: 7.0, opacity: 0.6, image: ImageLayer { scale: 4.0, ..image.clone() }, layers: vec![l; count], ..Crosshair::default() };
+                let mut c = Crosshair { rotation: 7.0, opacity: 0.6, image: ImageLayer { scale: 4.0, ..image.clone() }, layers: vec![l; count].into(), ..Crosshair::default() };
                 (c.lines.length, c.lines.gap, c.lines.thickness) = (200, 200, 50);
                 // Shrunk, then thinned out, until it plays: about the largest of its kind that does.
                 while !c.animated() && !c.layers.is_empty() {
                     for s in (10..=60).rev() {
-                        c.scale = s as f32 / 20.0;
+                        c.scale = Scale::new(s as f32 / 20.0);
                         c.image.scale = (s as f32 / 15.0).min(4.0);
                         c.sanitize();
                         if c.animated() {
@@ -481,7 +483,7 @@ mod tests {
                         }
                     }
                     if !c.animated() {
-                        c.layers.pop();
+                        c.layers.remove(c.layers.len() - 1);
                     }
                 }
                 let started = std::time::Instant::now();
@@ -493,7 +495,7 @@ mod tests {
                 }
             }
         }
-        let typical = Crosshair { image, layers: vec![Layer { shape: Shape::Dot { size: 6 }, offset_x: 20, animation: Some(Animation::default()), ..Layer::default() }], ..Crosshair::default() };
+        let typical = Crosshair { image, layers: vec![Layer { shape: Shape::Dot { size: 6 }, offset_x: 20, animation: Some(Animation::default()), ..Layer::default() }].into(), ..Crosshair::default() };
         let started = std::time::Instant::now();
         (0..20).for_each(|i| drop(crosshair_at(&typical, i * 50)));
         println!("typical, 256 px image: {:?} per frame, {} px; worst that plays: {worst:?}, budget {MAX_FRAME_PIXELS} px", started.elapsed() / 20, typical.frame_pixels());
@@ -504,9 +506,9 @@ mod tests {
         use crate::config::{Animation, Keyframe, Layer};
         let off = Outline { enabled: false, ..Outline::default() };
         let key = |at_ms, offset_x| Keyframe { at_ms, offset_x, ..Keyframe::default() };
-        let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0), key(500, 40)] };
+        let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0), key(500, 40)].into() };
         let dot = Layer { shape: Shape::Rect { width: 1, height: 1 }, color: [255, 0, 0, 255], outline: off, animation: Some(animation), ..Layer::default() };
-        let c = Crosshair { scale: 2.0, ..only(vec![dot]) };
+        let c = Crosshair { scale: Scale::new(2.0), ..only(vec![dot]) };
         let (start, half) = (crosshair_at(&c, 0), crosshair_at(&c, 250));
         assert_eq!(start.width(), half.width(), "same size in every pose");
         let m = start.width() as i32 / 2;

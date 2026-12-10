@@ -185,7 +185,7 @@ mod tests {
         let mut h = History::new(with_length(1));
         h.commit(&with_length(2));
         let mut zoomed = with_length(2);
-        zoomed.zoom.factor += 1.0;
+        zoomed.zoom.factor = crate::config::ZoomFactor::new(zoomed.zoom.factor.get() + 1.0);
         h.rebase(&with_length(2), &zoomed);
         h.commit(&zoomed);
         assert!(!h.can_undo() && !h.can_redo());

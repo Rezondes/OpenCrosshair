@@ -207,7 +207,7 @@ pub struct Crosshair {
     /// Degrees, clockwise.
     pub rotation: f32,
     /// Size of the whole crosshair; offsets are not scaled.
-    pub scale: f32,
+    pub scale: Scale,
     pub offset_x: i32,
     pub offset_y: i32,
     pub lines: Lines,
@@ -236,7 +236,7 @@ pub struct Crosshair {
     /// Not shared.
     pub monitor: String,
     /// Drawn over everything above, first to last. Older configs and codes have none.
-    pub layers: Vec<Layer>,
+    pub layers: BoundedVec<Layer, MAX_LAYERS>,
 }
 
 impl Default for Crosshair {
@@ -245,7 +245,7 @@ impl Default for Crosshair {
             name: "Default".into(),
             opacity: 1.0,
             rotation: 0.0,
-            scale: 1.0,
+            scale: Scale::new(1.0),
             offset_x: 0,
             offset_y: 0,
             lines: Lines::default(),
@@ -260,7 +260,7 @@ impl Default for Crosshair {
             spread: Spread::default(),
             lenses: None,
             monitor: String::new(),
-            layers: Vec::new(),
+            layers: BoundedVec::default(),
         }
     }
 }
@@ -302,7 +302,6 @@ impl Crosshair {
         truncate_chars(&mut self.monitor, 64);
         self.opacity = finite_or(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
-        self.scale = clamp_to(finite_or(self.scale, 1.0), &SCALE);
         self.offset_x = clamp_to(self.offset_x, &OFFSET);
         self.offset_y = clamp_to(self.offset_y, &OFFSET);
         if std::mem::take(&mut self.adaptive_color) {
@@ -332,13 +331,12 @@ impl Crosshair {
             Some(size) => img.size = size,
             None => *img = ImageLayer::default(),
         }
-        self.layers.truncate(MAX_LAYERS);
         self.layers.iter_mut().for_each(Layer::sanitize);
         // Scale may only enlarge a crosshair up to about the reach an unscaled one can have,
         // so a hostile share code cannot blow up the texture.
         let reach = self.reach() as f32;
-        if reach * self.scale > MAX_SCALED_REACH {
-            self.scale = (MAX_SCALED_REACH / reach).max(1.0).min(self.scale);
+        if reach * self.scale.get() > MAX_SCALED_REACH {
+            self.scale = Scale::new((MAX_SCALED_REACH / reach).max(1.0).min(self.scale.get()));
         }
     }
 
@@ -356,7 +354,7 @@ impl Crosshair {
     /// Half the side of a square that holds the whole crosshair, offset included.
     pub fn extent(&self) -> i32 {
         // Rotation can push a corner out by up to sqrt(2).
-        let r = (self.reach() as f32 * self.scale * 1.42).ceil() as i32 + 2;
+        let r = (self.reach() as f32 * self.scale.get() * 1.42).ceil() as i32 + 2;
         r + self.offset_x.abs().max(self.offset_y.abs())
     }
 
@@ -364,7 +362,7 @@ impl Crosshair {
     /// Sizes that must not be 0 stay at least 1.
     pub fn scaled(&self) -> Crosshair {
         let mut c = self.clone();
-        let s = std::mem::replace(&mut c.scale, 1.0);
+        let s = std::mem::replace(&mut c.scale, Scale::new(1.0)).get();
         if s == 1.0 {
             return c;
         }
@@ -381,11 +379,11 @@ impl Crosshair {
         }
         c.image.scale *= s;
         let shift = |v: &mut i32| *v = (*v as f32 * s).round() as i32;
-        for l in &mut c.layers {
+        for l in c.layers.iter_mut() {
             l.scale_sizes(s);
             shift(&mut l.offset_x);
             shift(&mut l.offset_y);
-            for k in l.animation.iter_mut().flat_map(|a| &mut a.keyframes) {
+            for k in l.animation.iter_mut().flat_map(|a| a.keyframes.iter_mut()) {
                 shift(&mut k.offset_x);
                 shift(&mut k.offset_y);
             }
@@ -407,7 +405,7 @@ impl Crosshair {
         let c = self.scaled();
         let square = |ext: u32| (2 * ext as u64 + 1).pow(2);
         let layer = |l: &Layer| {
-            let keys = l.animation.iter().flat_map(|a| &a.keyframes).map(|k| l.shape_reach_at(k.scale));
+            let keys = l.animation.iter().flat_map(|a| a.keyframes.iter()).map(|k| l.shape_reach_at(k.scale));
             let reach = keys.chain([l.shape_reach()]).max().unwrap_or(0);
             square((reach as f32 * 1.42).ceil() as u32 + 2)
         };
@@ -418,7 +416,7 @@ impl Crosshair {
     /// Display only: never store it.
     pub fn at(&self, t_ms: u64) -> Crosshair {
         let mut c = self.clone();
-        for l in &mut c.layers {
+        for l in c.layers.iter_mut() {
             let Some(a) = l.animation.take() else { continue };
             let p = a.pose(t_ms);
             l.offset_x += p.offset_x;
@@ -524,14 +522,14 @@ mod tests {
 
     #[test]
     fn scale_cannot_blow_up_a_huge_crosshair() {
-        let mut c = Crosshair { scale: 3.0, ..Crosshair::default() };
+        let mut c = Crosshair { scale: Scale::new(3.0), ..Crosshair::default() };
         (c.lines.gap, c.lines.length, c.lines.thickness) = (MAX_LEN, MAX_LEN, MAX_THICK);
         c.sanitize();
-        assert!(c.scale < 3.0, "scale capped: {}", c.scale);
-        assert!(c.reach() as f32 * c.scale <= MAX_SCALED_REACH + 0.5);
-        let mut small = Crosshair { scale: 3.0, ..Crosshair::default() };
+        assert!(c.scale.get() < 3.0, "scale capped: {}", c.scale.get());
+        assert!(c.reach() as f32 * c.scale.get() <= MAX_SCALED_REACH + 0.5);
+        let mut small = Crosshair { scale: Scale::new(3.0), ..Crosshair::default() };
         small.sanitize();
-        assert_eq!(small.scale, 3.0, "a normal crosshair keeps its scale");
+        assert_eq!(small.scale.get(), 3.0, "a normal crosshair keeps its scale");
     }
 
     #[test]
@@ -560,11 +558,11 @@ mod tests {
     #[test]
     fn only_a_crosshair_quick_to_redraw_plays() {
         let pulse = Layer { shape: Shape::Dot { size: 6 }, animation: Some(Animation::default()), ..Layer::default() };
-        let mut c = Crosshair { layers: vec![pulse; MAX_LAYERS], ..Crosshair::default() };
+        let mut c = Crosshair { layers: vec![pulse; MAX_LAYERS].into(), ..Crosshair::default() };
         c.sanitize();
         assert!(c.animated() && c.frame_pixels() * 10 < MAX_FRAME_PIXELS, "small pulsing layers play: {}", c.frame_pixels());
         // As large as sanitize allows: it holds its first pose and keeps every value.
-        c.scale = *SCALE.end();
+        c.scale = Scale::new(*SCALE.end());
         (c.lines.length, c.lines.gap) = (*LINE_LENGTH.end(), *LINE_GAP.end());
         c.sanitize();
         let kept = c.clone();

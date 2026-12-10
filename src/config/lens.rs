@@ -98,12 +98,12 @@ impl LensPosition {
 pub struct Lens {
     pub shape: LensShape,
     /// Size of a circle.
-    pub radius: u32,
+    pub radius: LensRadius,
     /// Size of a rectangle, from the center to its edges.
-    pub half_width: u32,
-    pub half_height: u32,
+    pub half_width: LensRadius,
+    pub half_height: LensRadius,
     /// Magnification; only the zoom lens uses it.
-    pub factor: f32,
+    pub factor: ZoomFactor,
     /// What the zoom step key goes through; only the zoom lens uses it.
     pub steps: ZoomSteps,
     /// Only the zoom lens uses it.
@@ -111,7 +111,7 @@ pub struct Lens {
     /// Where the magnified image shows; only the zoom lens uses it.
     pub position: LensPosition,
     /// Gap to the monitor edges away from the center; only the zoom lens uses it.
-    pub margin: u32,
+    pub margin: LensMargin,
     pub border: u32,
     pub border_color: Rgba,
     pub mode: KeyMode,
@@ -126,14 +126,14 @@ impl Default for Lens {
     fn default() -> Self {
         Self {
             shape: LensShape::Circle,
-            radius: 150,
-            half_width: 240,
-            half_height: 135,
-            factor: 3.0,
+            radius: LensRadius::new(150),
+            half_width: LensRadius::new(240),
+            half_height: LensRadius::new(135),
+            factor: ZoomFactor::new(3.0),
             steps: ZoomSteps::default(),
             smoothing: Smoothing::Off,
             position: LensPosition::Center,
-            margin: 20,
+            margin: LensMargin::new(20),
             border: 2,
             border_color: [255, 255, 255, 200],
             mode: KeyMode::Hold,
@@ -341,19 +341,14 @@ impl Lens {
     /// Half width and half height of the shape.
     pub fn half(&self) -> (u32, u32) {
         match self.shape {
-            LensShape::Circle => (self.radius, self.radius),
-            LensShape::Rect => (self.half_width, self.half_height),
+            LensShape::Circle => (self.radius.get(), self.radius.get()),
+            LensShape::Rect => (self.half_width.get(), self.half_height.get()),
         }
     }
 
     pub(super) fn sanitize(&mut self) {
-        self.radius = clamp_to(self.radius, &LENS_RADIUS);
-        self.half_width = clamp_to(self.half_width, &LENS_RADIUS);
-        self.half_height = clamp_to(self.half_height, &LENS_RADIUS);
-        self.factor = if self.factor.is_finite() { clamp_to(self.factor, &ZOOM_FACTOR) } else { 2.0 };
         self.steps = ZoomSteps::from(self.steps.sorted());
         self.border = clamp_to(self.border, &LENS_BORDER);
-        self.margin = clamp_to(self.margin, &LENS_MARGIN);
         self.sensitivity = clamp_to(self.sensitivity, &MOTION_SENSITIVITY);
     }
 }

@@ -75,9 +75,9 @@ mod tests {
         // Written before `scale` existed.
         let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","rotation":0.0,"offset_x":3,"lines":{"gap":2}}"#));
         let c = Crosshair::from_share_code(&old).unwrap();
-        assert_eq!((c.name.as_str(), c.scale, c.offset_x, c.lines.gap), ("Old", 1.0, 3, 2));
-        let c = Crosshair { scale: 2.5, ..c };
-        assert_eq!(Crosshair::from_share_code(&c.to_share_code()).unwrap().scale, 2.5, "scale is shared");
+        assert_eq!((c.name.as_str(), c.scale.get(), c.offset_x, c.lines.gap), ("Old", 1.0, 3, 2));
+        let c = Crosshair { scale: Scale::new(2.5), ..c };
+        assert_eq!(Crosshair::from_share_code(&c.to_share_code()).unwrap().scale.get(), 2.5, "scale is shared");
     }
 
     #[test]

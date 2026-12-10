@@ -1,8 +1,9 @@
 //! Data model, persistence and share codes.
 //!
-//! Everything loaded from disk or imported from a share code is untrusted:
-//! `sanitize` clamps every number so a hostile value cannot make the
-//! renderer allocate huge buffers.
+//! Everything loaded from disk or imported from a share code is untrusted. The numbers
+//! that size buffers have types that clamp them while they are read (`limits`);
+//! `sanitize` clamps the rest and checks what depends on several values, so a hostile
+//! value cannot make the renderer allocate huge buffers.
 //!
 //! Here: the settings as a whole, loading and saving them, and the ranges every part is
 //! clamped to. The parts live in the submodules.
@@ -11,6 +12,7 @@ mod crosshair;
 mod hotkey;
 mod layer;
 mod lens;
+mod limits;
 mod share;
 mod sonar;
 
@@ -18,6 +20,7 @@ pub use crosshair::*;
 pub use hotkey::*;
 pub use layer::*;
 pub use lens::*;
+pub use limits::*;
 pub use share::*;
 pub use sonar::*;
 
@@ -172,10 +175,10 @@ impl Default for Config {
             profiles: vec![Crosshair::default()],
             active: 0,
             zoom: Lens { key: Hotkey::new(0x06), ..Lens::default() }, // Mouse 5
-            invert: Lens { radius: 100, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
-            filter: Lens { shape: LensShape::Rect, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            invert: Lens { radius: LensRadius::new(100), factor: ZoomFactor::new(1.0), border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            filter: Lens { shape: LensShape::Rect, factor: ZoomFactor::new(1.0), border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             grade: ColorGrade::default(),
-            motion: Lens { radius: 200, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            motion: Lens { radius: LensRadius::new(200), factor: ZoomFactor::new(1.0), border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             motion_pause: MotionPause::default(),
             lens_fade_ms: 80,
             smooth_zoom: true,
@@ -702,18 +705,19 @@ mod tests {
             at(Shape::Dot { size: *DOT_SIZE.end() }),
             at(Shape::Ring { radius: *LAYER_SIZE.end(), thickness: *RING_THICKNESS.end() }),
             at(Shape::Rect { width: *RECT_SIDE.end(), height: *RECT_SIDE.start() }),
-            at(Shape::Pixels(PixelArt { width: *GRID_SIDE.end(), height: *GRID_SIDE.start(), pixel: *PIXEL_SIZE.end(), cells: STANDARD.encode([7u8; 32 * 4]) })),
-        ];
+            at(Shape::Pixels(PixelArt { width: GridSide::new(*GRID_SIDE.end()), height: GridSide::new(*GRID_SIDE.start()), pixel: *PIXEL_SIZE.end(), cells: STANDARD.encode([7u8; 32 * 4]) })),
+        ]
+        .into();
         let k = |at_ms, offset_x, offset_y, rotation, scale| Keyframe { at_ms, offset_x, offset_y, rotation, scale, opacity: 1.0 };
         let keys = vec![k(0, *KEY_OFFSET.start(), *KEY_OFFSET.end(), *KEY_ROTATION.start(), *KEY_SCALE.start()), k(*LOOP_MS.end(), *KEY_OFFSET.end(), 0, *KEY_ROTATION.end(), *KEY_SCALE.end())];
-        c.layers[0].animation = Some(Animation { length_ms: *LOOP_MS.end(), ease: true, keyframes: keys });
+        c.layers[0].animation = Some(Animation { length_ms: *LOOP_MS.end(), ease: true, keyframes: keys.into() });
         let before = c.clone();
         c.sanitize();
         assert_eq!(c, before);
         assert!(ROTATION.contains(&c.rotation));
 
         let end = *LENS_RADIUS.end();
-        let mut lens = Lens { radius: end, half_width: end, half_height: end, border: *LENS_BORDER.end(), margin: *LENS_MARGIN.end(), sensitivity: *MOTION_SENSITIVITY.end(), ..Lens::default() };
+        let mut lens = Lens { radius: LensRadius::new(end), half_width: LensRadius::new(end), half_height: LensRadius::new(end), border: *LENS_BORDER.end(), margin: LensMargin::new(*LENS_MARGIN.end()), sensitivity: *MOTION_SENSITIVITY.end(), ..Lens::default() };
         let before = lens;
         lens.sanitize();
         assert_eq!(lens, before);
@@ -733,10 +737,10 @@ mod tests {
         let mut cfg = Config::default();
         cfg.add_profile(Crosshair { lenses: Some(LensLook::default()), ..Crosshair::default() });
         let mut look = cfg.lenses();
-        look.zoom.factor = 6.0;
+        look.zoom.factor = ZoomFactor::new(6.0);
         look.zoom.key = Hotkey::new(0x41);
         cfg.set_lenses(look);
-        assert_eq!(cfg.crosshair().lenses.unwrap().zoom.factor, 6.0, "look goes to the profile");
+        assert_eq!(cfg.crosshair().lenses.unwrap().zoom.factor.get(), 6.0, "look goes to the profile");
         assert_eq!(cfg.zoom.factor, Config::default().zoom.factor, "global look untouched");
         assert_eq!(cfg.zoom.key, Hotkey::new(0x41), "key goes global");
         cfg.active = 0;
@@ -749,7 +753,7 @@ mod tests {
         let old = br#"{"filter":{"shape":"Circle","radius":90,"key":{"key":70},"mode":"Hold"},"grade":{"motion":true,"gamma":1.2},
             "profiles":[{"name":"Own","lenses":{"grade":{"motion":true}}}]}"#;
         let cfg = Config::parse(old).unwrap();
-        assert_eq!((cfg.motion.shape, cfg.motion.radius, cfg.motion.key, cfg.motion.mode), (LensShape::Circle, 90, Hotkey::new(70), KeyMode::Hold));
+        assert_eq!((cfg.motion.shape, cfg.motion.radius.get(), cfg.motion.key, cfg.motion.mode), (LensShape::Circle, 90, Hotkey::new(70), KeyMode::Hold));
         assert_eq!((cfg.grade.gamma, cfg.motion.tint, cfg.motion_pause), (1.2, Lens::default().tint, MotionPause::default()));
         assert_eq!(cfg.profiles[0].lenses.unwrap().motion, LensLook::default().motion, "a profile's own look drops it");
         let off = Config::parse(br#"{"grade":{"motion":false}}"#).unwrap();
@@ -760,8 +764,8 @@ mod tests {
     fn configs_without_shapes_or_filter_still_load() {
         let mut cfg: Config = serde_json::from_str(r#"{"zoom":{"radius":200,"factor":2.0}}"#).unwrap();
         cfg.sanitize();
-        assert_eq!((cfg.zoom.shape, cfg.zoom.radius, cfg.zoom.factor), (LensShape::Circle, 200, 2.0));
-        assert_eq!((cfg.zoom.position, cfg.zoom.margin), (LensPosition::Center, 20), "zoom over the center");
+        assert_eq!((cfg.zoom.shape, cfg.zoom.radius.get(), cfg.zoom.factor.get()), (LensShape::Circle, 200, 2.0));
+        assert_eq!((cfg.zoom.position, cfg.zoom.margin.get()), (LensPosition::Center, 20), "zoom over the center");
         assert_eq!(cfg.filter, Config::default().filter);
         assert_eq!(cfg.grade, ColorGrade::default());
         assert_eq!(cfg.sonar, Sonar::default(), "written before the sonar: off");
