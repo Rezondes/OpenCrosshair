@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::system::bring_to_front;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct State {
     pub cfg: Config,
@@ -44,13 +44,13 @@ impl State {
         self.mark_changed();
     }
 
-    /// Saves now if anything changed since the last save.
-    pub fn save_if_changed(&mut self) {
-        if self.changed_at.take().is_some()
-            && let Err(e) = self.cfg.save()
-        {
-            eprintln!("saving config failed: {e}");
+    /// A copy to save if a change is at least `min_age` old; marks it as taken.
+    fn take_due(&mut self, min_age: Duration) -> Option<Config> {
+        let due = self.changed_at.is_some_and(|t| t.elapsed() >= min_age);
+        if due {
+            self.changed_at = None;
         }
+        due.then(|| self.cfg.clone())
     }
 }
 
@@ -58,12 +58,26 @@ pub struct Shared {
     pub state: Mutex<State>,
     pub settings_hwnd: AtomicIsize,
     pub egui: OnceLock<eframe::egui::Context>,
+    /// Held from taking a change to finishing its write, so saves run one at a
+    /// time and in order: quitting waits for a running write, and an older
+    /// snapshot can never land after a newer one.
+    saving: Mutex<()>,
 }
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
         let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, binding: false, typing: false, lens_preview: false };
-        Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new() }
+        Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), saving: Mutex::new(()) }
+    }
+
+    /// Writes the config if a change is at least `min_age` old. The state lock is
+    /// held only for the copy, never for the disk write. Call without holding it.
+    pub fn save_pending(&self, min_age: Duration) {
+        let _in_order = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(cfg) = self.lock().take_due(min_age) else { return };
+        if let Err(e) = cfg.save() {
+            eprintln!("saving config failed: {e}");
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
@@ -86,6 +100,17 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::config::Crosshair;
+
+    #[test]
+    fn a_change_is_due_for_saving_once_and_only_when_old_enough() {
+        let shared = Shared::new(Config::default());
+        let mut st = shared.lock();
+        assert!(st.take_due(Duration::ZERO).is_none(), "nothing changed");
+        st.mark_changed();
+        assert!(st.take_due(Duration::from_secs(60)).is_none(), "too fresh");
+        assert!(st.take_due(Duration::ZERO).is_some(), "due now");
+        assert!(st.take_due(Duration::ZERO).is_none(), "taken once");
+    }
 
     #[test]
     fn gui_edit_keeps_a_profile_switch_made_meanwhile() {

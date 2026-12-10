@@ -80,7 +80,7 @@ pub fn set_tooltip(text: &str) {
 
 /// Saves, removes the tray icon (or it lingers until hovered) and ends the process.
 pub fn quit(shared: &Shared) -> ! {
-    shared.lock().save_if_changed();
+    shared.save_pending(std::time::Duration::ZERO);
     let hwnd = HWND_TRAY.load(Ordering::Relaxed) as HWND;
     if !hwnd.is_null() {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd)) };

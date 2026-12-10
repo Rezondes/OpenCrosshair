@@ -83,7 +83,7 @@ impl App {
 
     fn close_to_tray(&mut self) {
         self.binding = None;
-        self.shared.lock().save_if_changed();
+        self.shared.save_pending(Duration::ZERO);
         self.hide_window();
     }
 
@@ -252,6 +252,6 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        self.shared.lock().save_if_changed();
+        self.shared.save_pending(Duration::ZERO);
     }
 }

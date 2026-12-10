@@ -553,10 +553,8 @@ impl Config {
     }
 
     /// Writes to a temp file first so a crash never leaves a half-written config.
+    /// The app saves through `Shared::save_pending`, which runs one save at a time.
     pub fn save(&self) -> std::io::Result<()> {
-        // The overlay and the settings window both save; one writer at a time per temp file.
-        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one_writer = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let path = Self::path();
         std::fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension("json.tmp");
