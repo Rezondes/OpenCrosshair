@@ -33,8 +33,11 @@ fn fade_toward(now: f32, on: bool, dt: f32, ms: u32) -> f32 {
 /// How long a new zoom factor takes to glide in, about.
 const ZOOM_GLIDE_MS: u32 = 120;
 
-/// Moves the shown zoom factor toward `to` with an ease-out over about `ms` milliseconds.
-/// Lands exactly on `to`, so an unchanged lens stops redrawing.
+/// How long the movement spread takes to open and to close, about.
+const SPREAD_EASE_MS: u32 = 100;
+
+/// Moves a shown value (zoom factor, spread) toward `to` with an ease-out over about
+/// `ms` milliseconds. Lands exactly on `to`, so an unchanged value stops redrawing.
 fn glide_toward(now: f32, to: f32, dt: f32, ms: u32) -> f32 {
     let next = if ms == 0 { to } else { now + (to - now) * (1.0 - (-dt * 5000.0 / ms as f32).exp()) };
     if (to - next).abs() < 0.005 { to } else { next }
@@ -135,9 +138,13 @@ pub fn run(shared: Arc<Shared>) {
     let mut inverted = false;
     let mut last_adapt: Option<Instant> = None;
     let mut adapt_capture = Capture::new();
-    let render_cross = |cfg: &Config, inverted: bool| {
-        let c = cfg.crosshair();
-        if inverted { render::crosshair(&c.inverted_colors()) } else { render::crosshair(c) }
+    // Movement spread: the extra gap shown, and the whole pixels last drawn. Display only.
+    let mut spread = 0.0;
+    let mut spread_drawn = 0;
+    let render_cross = |cfg: &Config, inverted: bool, spread: u32| {
+        let mut c = if inverted { cfg.crosshair().inverted_colors() } else { cfg.crosshair().clone() };
+        c.lines.gap += spread;
+        render::crosshair(&c)
     };
     let mut cfg = Config::default();
     let mut drawn: Option<(u64, (i32, i32))> = None;
@@ -201,7 +208,7 @@ pub fn run(shared: Arc<Shared>) {
             monitor_moved = new.monitor != cfg.monitor;
             cfg = new;
             inverted &= cfg.crosshair().adaptive_color;
-            cross = render_cross(&cfg, inverted);
+            cross = render_cross(&cfg, inverted, spread_drawn);
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
             // A switch made in the settings window shows there already.
             if switched && cfg.profile_toast && !cfg.crosshair().name.is_empty() {
@@ -247,6 +254,15 @@ pub fn run(shared: Arc<Shared>) {
         let on = Pipeline { zoom, invert, filter, grade: look.grade, levels, opacity: 1.0 };
         let dt = last_tick.elapsed().as_secs_f32();
         last_tick = Instant::now();
+        // The lines spread while moving or firing; redrawn only when a whole pixel changes,
+        // the zoom lens texture with it.
+        spread = glide_toward(spread, cfg.crosshair().spread.target(input::moving(), input::firing()), dt, SPREAD_EASE_MS);
+        if spread.round() as u32 != spread_drawn {
+            spread_drawn = spread.round() as u32;
+            cross = render_cross(&cfg, inverted, spread_drawn);
+            drawn = None;
+            gpu_cross = None;
+        }
         fade = fade_toward(fade, !on.is_empty(), dt, cfg.lens_fade_ms);
         if !on.is_empty() {
             held = [zoom.copied(), invert.copied(), filter.copied()];
@@ -311,7 +327,7 @@ pub fn run(shared: Arc<Shared>) {
                 let want = render::prefer_inverted(inverted, render::luma([r, g, b]) as f32 / 255.0, bg);
                 if want != inverted {
                     inverted = want;
-                    cross = render_cross(&cfg, inverted);
+                    cross = render_cross(&cfg, inverted, spread_drawn);
                     drawn = None;
                     gpu_cross = None;
                 }
@@ -434,6 +450,19 @@ mod tests {
         assert_eq!(glide_toward(4.0, 1.0, 0.001, 0), 1.0, "0 ms jumps");
         let mid = glide_toward(2.0, 8.0, 0.030, 120);
         assert!(glide_toward(mid, 1.0, 0.010, 120) < mid, "turns around on a new target");
+    }
+
+    #[test]
+    fn spread_opens_and_closes_in_about_a_tenth_of_a_second() {
+        let mut s = 0.0;
+        for _ in 0..40 {
+            s = glide_toward(s, 6.0, 0.004, SPREAD_EASE_MS);
+        }
+        assert_eq!(s, 6.0, "fully open after 160 ms");
+        for _ in 0..40 {
+            s = glide_toward(s, 0.0, 0.004, SPREAD_EASE_MS);
+        }
+        assert_eq!(s, 0.0, "fully closed again, so the overlay stops redrawing");
     }
 
     #[test]

@@ -25,6 +25,16 @@ pub fn aiming() -> bool {
     down(0x02)
 }
 
+/// W, A, S or D held: the usual movement keys. Fixed, not bindable.
+pub fn moving() -> bool {
+    [0x57, 0x41, 0x53, 0x44].into_iter().any(down)
+}
+
+/// Left mouse button held: firing.
+pub fn firing() -> bool {
+    down(MOUSE_LEFT)
+}
+
 fn is_modifier(vk: u32) -> bool {
     SIDED_MODIFIERS.contains(&vk) || matches!(vk, 0x10..=0x12 | 0x5B | 0x5C)
 }

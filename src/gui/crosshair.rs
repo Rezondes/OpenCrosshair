@@ -157,6 +157,7 @@ impl App {
 
 fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
     let l = &mut c.lines;
+    let s = &mut c.spread;
     section(ui, "lines", t("Lines", "Linien"), &mut l.enabled, |ui| {
         slider(ui, t("Length", "Länge"), &mut l.length, config::LINE_LENGTH);
         slider(ui, t("Thickness", "Dicke"), &mut l.thickness, config::LINE_THICKNESS);
@@ -166,6 +167,24 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
         ui.end_row();
         color(ui, t("Color", "Farbe"), &mut l.color);
         outline(ui, &mut l.outline);
+        ui.label(t("Spread", "Spreizung")).on_hover_text(t(
+            "The lines move apart by this many pixels while W, A, S or D (moving) or the left mouse button (firing) is held, and ease back when released. Only shown on the overlay.",
+            "Die Linien gehen um so viele Pixel auseinander, solange W, A, S oder D (Bewegen) oder die linke Maustaste (Schießen) gedrückt ist, und gleiten beim Loslassen zurück. Nur im Overlay zu sehen.",
+        ));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.enabled, "");
+            ui.spacing_mut().slider_width = 70.0;
+            ui.add_enabled(s.enabled, egui::Slider::new(&mut s.amount, config::SPREAD).suffix(" px"));
+        });
+        ui.end_row();
+        if s.enabled {
+            ui.label("");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.on_move, t("moving (WASD)", "Bewegen (WASD)"));
+                ui.checkbox(&mut s.on_fire, t("firing (left mouse)", "Schießen (linke Maustaste)"));
+            });
+            ui.end_row();
+        }
     });
 }
 

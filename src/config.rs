@@ -32,6 +32,7 @@ pub const RING_RADIUS: RangeInclusive<u32> = 1..=MAX_LEN;
 pub const RING_THICKNESS: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const OUTLINE: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const IMAGE_SCALE: RangeInclusive<f32> = 0.1..=4.0;
+pub const SPREAD: RangeInclusive<u32> = 1..=MAX_THICK;
 /// Circle radius, and half the width or height of a rectangle.
 pub const LENS_RADIUS: RangeInclusive<u32> = 10..=MAX_RADIUS;
 pub const LENS_BORDER: RangeInclusive<u32> = 0..=MAX_THICK;
@@ -165,6 +166,31 @@ impl Default for Ring {
     }
 }
 
+/// Movement feedback: the line gap grows by `amount` while a trigger is held.
+/// Display only; the triggers are fixed to W, A, S, D and the left mouse button.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Spread {
+    pub enabled: bool,
+    pub amount: u32,
+    pub on_move: bool,
+    pub on_fire: bool,
+}
+
+impl Spread {
+    /// Extra gap wanted now, in pixels.
+    pub fn target(&self, moving: bool, firing: bool) -> f32 {
+        let held = (self.on_move && moving) || (self.on_fire && firing);
+        if self.enabled && held { self.amount as f32 } else { 0.0 }
+    }
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self { enabled: false, amount: 6, on_move: true, on_fire: true }
+    }
+}
+
 /// Optional PNG drawn under the vector parts.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -234,6 +260,7 @@ pub struct Crosshair {
     pub adaptive_color: bool,
     /// Hide the crosshair while the right mouse button is held (aiming down sights).
     pub hide_while_aiming: bool,
+    pub spread: Spread,
     /// This profile's own lens look; `None` uses the global one. Not shared.
     pub lenses: Option<LensLook>,
 }
@@ -253,6 +280,7 @@ impl Default for Crosshair {
             game: String::new(),
             adaptive_color: false,
             hide_while_aiming: false,
+            spread: Spread::default(),
             lenses: None,
         }
     }
@@ -649,6 +677,7 @@ impl Crosshair {
         l.length = clamp_to(l.length, &LINE_LENGTH);
         l.thickness = clamp_to(l.thickness, &LINE_THICKNESS);
         l.gap = clamp_to(l.gap, &LINE_GAP);
+        self.spread.amount = clamp_to(self.spread.amount, &SPREAD);
         clamp_outline(&mut l.outline);
         self.dot.size = clamp_to(self.dot.size, &DOT_SIZE);
         clamp_outline(&mut self.dot.outline);
@@ -1036,6 +1065,15 @@ mod tests {
         assert!(Lines::default().visible());
         assert!(!Lines { enabled: false, ..Lines::default() }.visible());
         assert!(!Lines { length: 0, ..Lines::default() }.visible());
+    }
+
+    #[test]
+    fn spread_wants_its_amount_only_while_a_chosen_trigger_is_held() {
+        let s = Spread { enabled: true, amount: 5, on_move: true, on_fire: false };
+        assert_eq!(s.target(true, false), 5.0);
+        assert_eq!(s.target(false, true), 0.0, "firing is not a trigger here");
+        assert_eq!(s.target(false, false), 0.0);
+        assert_eq!(Spread { enabled: false, ..s }.target(true, true), 0.0, "off");
     }
 
     #[test]
