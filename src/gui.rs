@@ -295,17 +295,21 @@ impl App {
 
     fn lenses_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         ui.label(t(
-            "Both lenses sit on the screen center. With both on, the inversion applies to the zoomed image.",
-            "Beide Lupen sitzen in der Bildschirmmitte. Sind beide an, wird das gezoomte Bild invertiert.",
+            "Both lenses sit on the screen center. While this tab is open, their radii are outlined on the screen in the colors of the headings below.",
+            "Beide Lupen sitzen in der Bildschirmmitte. Solange dieser Tab offen ist, sind ihre Radien auf dem Bildschirm in den Farben der Überschriften unten eingezeichnet.",
+        ));
+        ui.label(t(
+            "With both on, the screen is inverted first and then zoomed, so the inverted area grows by the zoom factor.",
+            "Sind beide an, wird erst invertiert und dann gezoomt, die invertierte Fläche wächst also um den Zoomfaktor.",
         ));
         ui.add_space(8.0);
-        ui.strong(t("Zoom", "Zoom"));
+        ui.label(RichText::new(t("Zoom", "Zoom")).strong().color(rgba32(render::ZOOM_PREVIEW)));
         lens_editor(ui, "zoom", &mut cfg.zoom, true);
         let mut key = cfg.zoom.key;
         egui::Grid::new("zoom_key").num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), Bind::Zoom, &mut key));
         cfg.zoom.key = key;
         ui.add_space(12.0);
-        ui.strong(t("Color inversion", "Farbinvertierung"));
+        ui.label(RichText::new(t("Color inversion", "Farbinvertierung")).strong().color(rgba32(render::INVERT_PREVIEW)));
         lens_editor(ui, "invert", &mut cfg.invert, false);
         let mut key = cfg.invert.key;
         egui::Grid::new("invert_key").num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), Bind::Invert, &mut key));
@@ -314,8 +318,8 @@ impl App {
 
     fn hotkeys_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         ui.label(t(
-            "Hotkeys work while a game has focus and are passed on to it. Combos with Ctrl, Shift and Alt are possible. They are ignored while this window has focus.",
-            "Hotkeys wirken, während ein Spiel den Fokus hat, und kommen dort trotzdem an. Kombinationen mit Strg, Shift und Alt sind möglich. Solange dieses Fenster den Fokus hat, sind sie aus.",
+            "Hotkeys work everywhere, in games and in this window, and are passed on to the program in front. Combos with Ctrl, Shift and Alt are possible. They pause while you type in a text field here.",
+            "Hotkeys wirken überall, in Spielen und in diesem Fenster, und kommen beim Programm im Vordergrund trotzdem an. Kombinationen mit Strg, Shift und Alt sind möglich. Während du hier in ein Textfeld tippst, sind sie aus.",
         ));
         ui.add_space(8.0);
         let mut h = cfg.hotkeys;
@@ -440,6 +444,10 @@ impl App {
             }
         });
     }
+}
+
+fn rgba32(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }
 
 fn color(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
@@ -590,6 +598,8 @@ impl eframe::App for App {
 
         let mut st = self.shared.lock();
         st.binding = self.binding.is_some();
+        st.typing = ctx.egui_wants_keyboard_input();
+        st.lens_preview = self.tab == Tab::Lenses;
         if cfg != before {
             cfg.sanitize();
             if cfg.language != before.language {

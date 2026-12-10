@@ -119,7 +119,9 @@ pub fn crosshair(c: &Crosshair) -> Pixmap {
 
 /// Draws the active lenses around the middle pixel of `out`.
 /// `cap` is a BGRA screen grab of side `cap_side` with the screen center in its middle pixel.
-/// `cross` (from [`crosshair`]) is magnified into the zoom lens like the screen behind it.
+/// Pipeline: the screen is inverted first, then zoomed, so an active inversion is
+/// magnified along with the rest. `cross` (from [`crosshair`]) is magnified into the
+/// zoom lens like the screen behind it.
 pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, invert: Option<&Lens>, cross: Option<&Pixmap>) {
     let side = out.width() as i32;
     let oc = side / 2;
@@ -138,15 +140,17 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, 
         for x in 0..side {
             let dx = x - oc;
             let d2 = dx * dx + dy * dy;
-            let zoomed = d2 <= rz2;
-            let mut rgb = if zoomed {
-                src((dx as f32 / factor).round() as i32, (dy as f32 / factor).round() as i32)
+            // Screen pixel shown here: magnified inside the zoom lens, 1:1 elsewhere.
+            let (sx, sy) = if d2 <= rz2 {
+                ((dx as f32 / factor).round() as i32, (dy as f32 / factor).round() as i32)
             } else if d2 <= ri2 {
-                src(dx, dy)
+                (dx, dy)
             } else {
                 continue;
             };
-            if d2 <= ri2 {
+            let mut rgb = src(sx, sy);
+            // The inversion radius is measured on the screen, before zooming.
+            if sx * sx + sy * sy <= ri2 {
                 rgb = rgb.map(|v| 255 - v);
             }
             let i = ((y * side + x) * 4) as usize;
@@ -156,11 +160,48 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, 
     if let (Some(z), Some(cross)) = (zoom, cross) {
         zoomed_crosshair(out, cross, z);
     }
-    for lens in [zoom, invert].into_iter().flatten().filter(|l| l.border > 0) {
-        if let Some(p) = PathBuilder::from_circle(oc as f32 + 0.5, oc as f32 + 0.5, lens.radius as f32 + lens.border as f32 / 2.0) {
-            out.stroke_path(&p, &paint(lens.border_color), &Stroke { width: lens.border as f32, ..Stroke::default() }, Transform::identity(), None);
+    if let Some(z) = zoom.filter(|z| z.border > 0) {
+        ring(out, z.radius as f32, z.border, z.border_color);
+    }
+    if let Some(i) = invert.filter(|i| i.border > 0) {
+        let r = i.radius as f32;
+        // Where the inverted area's edge is visible: magnified inside the zoom lens,
+        // 1:1 outside it, or nowhere when it falls just beyond the zoom lens.
+        let edge = match zoom {
+            None => Some(r),
+            Some(z) if r * z.factor <= z.radius as f32 => Some(r * z.factor),
+            Some(z) if r > z.radius as f32 => Some(r),
+            Some(_) => None,
+        };
+        if let Some(edge) = edge {
+            ring(out, edge, i.border, i.border_color);
         }
     }
+}
+
+/// Ring just outside `radius` around the middle pixel.
+fn ring(out: &mut Pixmap, radius: f32, width: u32, color: Rgba) {
+    let c = out.width() as f32 / 2.0;
+    if let Some(p) = PathBuilder::from_circle(c, c, radius + width as f32 / 2.0) {
+        out.stroke_path(&p, &paint(color), &Stroke { width: width as f32, ..Stroke::default() }, Transform::identity(), None);
+    }
+}
+
+/// Colors of the on-screen radius preview, shared with the settings window.
+pub const ZOOM_PREVIEW: Rgba = [0, 200, 255, 255];
+pub const INVERT_PREVIEW: Rgba = [255, 80, 200, 255];
+
+/// Both lens radii as colored rings, for sizing them in the settings window.
+pub fn lens_outlines(zoom: &Lens, invert: &Lens) -> Pixmap {
+    let r = zoom.radius.max(invert.radius) as i32 + 4;
+    let side = (2 * r + 1) as u32;
+    let mut pm = Pixmap::new(side, side).expect("radius is clamped");
+    for (lens, color) in [(zoom, ZOOM_PREVIEW), (invert, INVERT_PREVIEW)] {
+        // Dark halo under the color keeps the ring visible on any background.
+        ring(&mut pm, lens.radius as f32 - 1.0, 4, [0, 0, 0, 150]);
+        ring(&mut pm, lens.radius as f32, 2, color);
+    }
+    pm
 }
 
 /// Scales `cross` by the zoom factor around the lens center, clipped to the lens.
@@ -227,8 +268,9 @@ mod tests {
     }
 
     #[test]
-    fn lens_zoom_and_invert() {
-        let cfg = Config::default();
+    fn invert_then_zoom() {
+        let mut cfg = Config::default(); // zoom 3x, radius 150
+        cfg.invert.radius = 30;
         let (cs, os) = lens_sizes(Some(&cfg.zoom), Some(&cfg.invert));
         // Capture: everything gray, the center pixel white.
         let mut cap = vec![100u8; (cs * cs * 4) as usize];
@@ -237,10 +279,30 @@ mod tests {
         let mut out = Pixmap::new(os as u32, os as u32).unwrap();
         lenses(&mut out, &cap, cs, Some(&cfg.zoom), Some(&cfg.invert), None);
         let m = os / 2;
-        assert_eq!(px(&out, m, m), [0, 0, 0, 255], "zoomed white center, inverted");
+        assert_eq!(px(&out, m, m), [0, 0, 0, 255], "white center, inverted");
         assert_eq!(px(&out, m + 1, m), [0, 0, 0, 255], "zoom 3x spreads the center pixel");
-        assert_eq!(px(&out, m + 120, m), [100, 100, 100, 255], "zoom only, outside invert radius");
+        assert_eq!(px(&out, m + 60, m), [155, 155, 155, 255], "screen px 20 is inside the inversion, shown at 60");
+        assert_eq!(px(&out, m + 120, m), [100, 100, 100, 255], "screen px 40 is outside the inversion");
         assert_eq!(px(&out, 0, 0)[3], 0, "outside both lenses stays transparent");
+
+        // An inversion wider than the zoom lens continues 1:1 around it.
+        cfg.invert.radius = 200;
+        let (cs, os) = lens_sizes(Some(&cfg.zoom), Some(&cfg.invert));
+        let cap = vec![100u8; (cs * cs * 4) as usize];
+        let mut out = Pixmap::new(os as u32, os as u32).unwrap();
+        lenses(&mut out, &cap, cs, Some(&cfg.zoom), Some(&cfg.invert), None);
+        let m = os / 2;
+        assert_eq!(px(&out, m + 180, m), [155, 155, 155, 255]);
+    }
+
+    #[test]
+    fn outlines_mark_both_radii() {
+        let cfg = Config::default(); // zoom radius 150, invert radius 100
+        let pm = lens_outlines(&cfg.zoom, &cfg.invert);
+        let m = pm.width() as i32 / 2;
+        assert_eq!(px(&pm, m + 151, m)[..3], ZOOM_PREVIEW[..3]);
+        assert_eq!(px(&pm, m + 101, m)[..3], INVERT_PREVIEW[..3]);
+        assert_eq!(px(&pm, m, m)[3], 0, "inside stays clear");
     }
 
     #[test]

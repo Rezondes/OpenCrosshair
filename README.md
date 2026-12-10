@@ -11,7 +11,8 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
 - Zoom lens around the screen center (hold or toggle, 1x to 10x); the crosshair is magnified with it, like a scope
-- Color inversion lens (hold or toggle), can be combined with zoom
+- Color inversion lens (hold or toggle); combined with zoom, the screen is inverted first and then zoomed, so the inverted area is magnified too
+- While the "Zoom & Invert" tab is open, both lens radii are outlined on the screen
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)
 - Start with Windows (starts hidden in the tray)
@@ -47,7 +48,7 @@ Default hotkeys:
 | Zoom (hold) | Mouse 5 |
 | Color inversion (toggle) | unbound |
 
-Hotkeys are read by polling, so the game still receives the key. They are ignored while the settings window has focus. A key without modifiers fires regardless of held modifiers, so a plain zoom key works while sprinting with Shift.
+Hotkeys are read by polling, so the program in front still receives the key. They also work in the settings window, except while typing in one of its text fields. A key without modifiers fires regardless of held modifiers, so a plain zoom key works while sprinting with Shift.
 
 Config: `%APPDATA%\OpenCrosshair\config.json`. A config that cannot be read is kept as `config.json.bak` and replaced by the defaults. Autostart is the registry value `OpenCrosshair` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; every start rewrites its path, so moving the exe does not break it.
 

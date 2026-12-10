@@ -29,6 +29,10 @@ pub struct State {
     pub invert_on: bool,
     /// The settings window is waiting for a key to bind.
     pub binding: bool,
+    /// A text field in the settings window has keyboard focus.
+    pub typing: bool,
+    /// The settings window shows the lens tab: outline both lens radii on screen.
+    pub lens_preview: bool,
 }
 
 impl State {
@@ -55,7 +59,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, binding: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, binding: false, typing: false, lens_preview: false };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new() }
     }
 
@@ -256,7 +260,8 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     let all = [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, zoom.key, invert.key];
     // Sample even while suppressed so edges stay correct afterwards.
     keys.sample(&all);
-    let act = !st.binding && !settings_focused;
+    // Hotkeys also work in the settings window, except while typing there.
+    let act = !st.binding && !(settings_focused && st.typing);
     let m = input::Mods::now();
     let fired = |k: &Hotkey| act && keys.went_down(k.key) && input::matches(k, &all, m);
     if fired(&h.toggle_crosshair) {
@@ -307,12 +312,16 @@ pub fn run(shared: Arc<Shared>) {
     let mut last_game_check = last_housekeeping;
     let mut fg_exe: Option<String> = None;
     let mut in_game = false;
+    let mut preview_drawn: Option<(u64, (i32, i32))> = None;
 
     loop {
         pump_messages();
 
         let fg = unsafe { GetForegroundWindow() } as isize;
-        let settings_focused = fg != 0 && fg == shared.settings_hwnd.load(Ordering::Relaxed);
+        let settings_hwnd = shared.settings_hwnd.load(Ordering::Relaxed);
+        let settings_focused = fg != 0 && fg == settings_hwnd;
+        // The settings window stops updating its state while hidden or minimized, so check here.
+        let settings_shown = settings_hwnd != 0 && unsafe { IsWindowVisible(settings_hwnd as HWND) != 0 && IsIconic(settings_hwnd as HWND) == 0 };
         let game_check = last_game_check.elapsed() > Duration::from_millis(250);
         let (exe_changed, exe) = if game_check {
             last_game_check = Instant::now();
@@ -325,7 +334,7 @@ pub fn run(shared: Arc<Shared>) {
             fg_exe = exe;
         }
         let mut monitor_moved = false;
-        let (visible, zoom_on, invert_on, open_settings) = {
+        let (visible, zoom_on, invert_on, lens_preview, open_settings) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -342,7 +351,7 @@ pub fn run(shared: Arc<Shared>) {
             if st.changed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) {
                 st.save_if_changed();
             }
-            (st.visible, st.zoom_on, st.invert_on, open)
+            (st.visible, st.zoom_on, st.invert_on, st.lens_preview && settings_shown, open)
         };
         if open_settings {
             shared.show_settings();
@@ -379,10 +388,22 @@ pub fn run(shared: Arc<Shared>) {
             cross_excluded = Some(exclude);
         }
         if zoom.is_none() && invert.is_none() {
-            lens_win.hide();
+            if lens_preview {
+                if preview_drawn != Some((seen_rev, center)) {
+                    let outlines = render::lens_outlines(&cfg.zoom, &cfg.invert);
+                    let half = outlines.width() as i32 / 2;
+                    lens_win.present(&outlines, center.0 - half, center.1 - half);
+                    cross_win.raise();
+                    preview_drawn = Some((seen_rev, center));
+                }
+            } else {
+                lens_win.hide();
+                preview_drawn = None;
+            }
             std::thread::sleep(Duration::from_millis(4));
             continue;
         }
+        preview_drawn = None;
         let (cap_side, out_side) = render::lens_sizes(zoom, invert);
         let grab = capture.grab(center.0, center.1, cap_side);
         let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
