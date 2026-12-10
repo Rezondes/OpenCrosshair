@@ -81,6 +81,14 @@ pub struct Lines {
     pub outline: Outline,
 }
 
+impl Lines {
+    /// Whether any line is drawn. The renderer, the shared centre and the editor's
+    /// parity hint all go by this.
+    pub fn visible(&self) -> bool {
+        self.enabled && self.length > 0
+    }
+}
+
 impl Default for Lines {
     fn default() -> Self {
         Self {
@@ -712,6 +720,13 @@ mod tests {
         let before = lens;
         lens.sanitize();
         assert_eq!(lens, before);
+    }
+
+    #[test]
+    fn lines_are_visible_only_when_on_and_long() {
+        assert!(Lines::default().visible());
+        assert!(!Lines { enabled: false, ..Lines::default() }.visible());
+        assert!(!Lines { length: 0, ..Lines::default() }.visible());
     }
 
     #[test]

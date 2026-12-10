@@ -22,7 +22,7 @@ fn parity_offset(width: u32) -> f32 {
 /// then the image. A dot of the other parity gets soft edges instead of an off-center
 /// position. Otherwise the pixel corner: the true screen center on even resolutions.
 fn origin_offset(c: &Crosshair) -> f32 {
-    if c.lines.enabled && c.lines.length > 0 {
+    if c.lines.visible() {
         parity_offset(c.lines.thickness)
     } else if c.dot.enabled {
         parity_offset(c.dot.size)
@@ -54,7 +54,7 @@ fn draw(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
     if !l.t_style {
         arms.push([-t, -e, t, -s]);
     }
-    let lines_on = l.enabled && l.length > 0;
+    let lines_on = l.visible();
     let ring = &c.ring;
     let ring_path = PathBuilder::from_circle(0.0, 0.0, ring.radius as f32);
     let dot = &c.dot;

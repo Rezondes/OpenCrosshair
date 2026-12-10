@@ -323,7 +323,7 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair) {
 
 fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     // Lines and dot share one center; mixed odd/even sizes cannot be both centered and sharp.
-    let parity_clash = c.lines.enabled && c.lines.length > 0 && c.dot.shape == DotShape::Square && c.lines.thickness % 2 != c.dot.size % 2;
+    let parity_clash = c.lines.visible() && c.dot.shape == DotShape::Square && c.lines.thickness % 2 != c.dot.size % 2;
     let d = &mut c.dot;
     section(ui, "dot", t("Center dot", "Mittelpunkt"), &mut d.enabled, |ui| {
         slider(ui, t("Size", "Größe"), &mut d.size, config::DOT_SIZE);
