@@ -694,18 +694,18 @@ mod tests {
         // A slider clamps what it draws; if sanitize allowed more, merely viewing a
         // profile would rewrite it. Both sides use these ranges, checked at their ends.
         let mut c = Crosshair::default();
-        let o = Outline { thickness: *OUTLINE.end(), ..Outline::default() };
+        let o = Outline { thickness: OutlineWidth::new(*OUTLINE.end()), ..Outline::default() };
         c.rotation = 359.5;
-        c.lines = Lines { length: *LINE_LENGTH.end(), thickness: *LINE_THICKNESS.end(), gap: *LINE_GAP.end(), outline: o, ..Lines::default() };
-        c.dot = Dot { size: *DOT_SIZE.end(), outline: o, ..Dot::default() };
-        c.ring = Ring { radius: *RING_RADIUS.end(), thickness: *RING_THICKNESS.end(), outline: o, ..Ring::default() };
+        c.lines = Lines { length: LineLength::new(*LINE_LENGTH.end()), thickness: LineThickness::new(*LINE_THICKNESS.end()), gap: LineGap::new(*LINE_GAP.end()), outline: o, ..Lines::default() };
+        c.dot = Dot { size: DotSize::new(*DOT_SIZE.end()), outline: o, ..Dot::default() };
+        c.ring = Ring { radius: RingRadius::new(*RING_RADIUS.end()), thickness: RingThickness::new(*RING_THICKNESS.end()), outline: o, ..Ring::default() };
         let at = |shape| Layer { shape, outline: o, rotation: 359.5, offset_x: *LAYER_OFFSET.start(), offset_y: *LAYER_OFFSET.end(), ..Layer::default() };
         c.layers = vec![
-            at(Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() }),
-            at(Shape::Dot { size: *DOT_SIZE.end() }),
-            at(Shape::Ring { radius: *LAYER_SIZE.end(), thickness: *RING_THICKNESS.end() }),
-            at(Shape::Rect { width: *RECT_SIDE.end(), height: *RECT_SIDE.start() }),
-            at(Shape::Pixels(PixelArt { width: GridSide::new(*GRID_SIDE.end()), height: GridSide::new(*GRID_SIDE.start()), pixel: *PIXEL_SIZE.end(), cells: STANDARD.encode([7u8; 32 * 4]) })),
+            at(Shape::Cross { length: LayerSize::new(*LAYER_SIZE.end()), thickness: LineThickness::new(*LINE_THICKNESS.end()), gap: LayerSize::new(*LAYER_SIZE.end()) }),
+            at(Shape::Dot { size: DotSize::new(*DOT_SIZE.end()) }),
+            at(Shape::Ring { radius: LayerSize::new(*LAYER_SIZE.end()), thickness: RingThickness::new(*RING_THICKNESS.end()) }),
+            at(Shape::Rect { width: RectSide::new(*RECT_SIDE.end()), height: RectSide::new(*RECT_SIDE.start()) }),
+            at(Shape::Pixels(PixelArt { width: GridSide::new(*GRID_SIDE.end()), height: GridSide::new(*GRID_SIDE.start()), pixel: PixelSize::new(*PIXEL_SIZE.end()), cells: STANDARD.encode([7u8; 32 * 4]) })),
         ]
         .into();
         let k = |at_ms, offset_x, offset_y, rotation, scale| Keyframe { at_ms, offset_x, offset_y, rotation, scale, opacity: 1.0 };

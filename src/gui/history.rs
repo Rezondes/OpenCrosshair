@@ -84,7 +84,7 @@ mod tests {
 
     fn with_length(n: u32) -> Config {
         let mut c = Config::default();
-        c.profiles[0].lines.length = n;
+        c.profiles[0].lines.length = n.into();
         c
     }
 
@@ -145,7 +145,7 @@ mod tests {
         two.profiles.push(Crosshair { name: "B".into(), ..Crosshair::default() });
         let mut h = History::new(two.clone());
         let mut edited = two.clone();
-        edited.profiles[0].lines.length = 2;
+        edited.profiles[0].lines.length = 2.into();
         h.commit(&edited);
         // A hotkey switches to profile 1.
         let mut switched = edited.clone();
@@ -154,7 +154,7 @@ mod tests {
         h.commit(&switched);
         assert!(h.can_undo(), "the switch is no step of its own");
         let undone = h.undo(&switched).unwrap();
-        assert_eq!((undone.active, undone.profiles[0].lines.length), (1, 1), "the edit is undone, the switch stays");
+        assert_eq!((undone.active, undone.profiles[0].lines.length.get()), (1, 1), "the edit is undone, the switch stays");
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
         hinted.hinted_exes.push("game.exe".into());
         h.rebase(&with_length(2), &hinted);
         let undone = h.undo(&hinted).unwrap();
-        assert_eq!((undone.profiles[0].lines.length, undone.hinted_exes.len()), (1, 1));
+        assert_eq!((undone.profiles[0].lines.length.get(), undone.hinted_exes.len()), (1, 1));
     }
 
     #[test]

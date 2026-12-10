@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Outline {
     pub enabled: bool,
-    pub thickness: u32,
+    pub thickness: OutlineWidth,
     pub color: Rgba,
     /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
     pub adaptive: bool,
@@ -19,7 +19,7 @@ pub struct Outline {
 
 impl Default for Outline {
     fn default() -> Self {
-        Self { enabled: true, thickness: 1, color: [0, 0, 0, 255], adaptive: false }
+        Self { enabled: true, thickness: OutlineWidth::new(1), color: [0, 0, 0, 255], adaptive: false }
     }
 }
 
@@ -27,9 +27,9 @@ impl Default for Outline {
 #[serde(default)]
 pub struct Lines {
     pub enabled: bool,
-    pub length: u32,
-    pub thickness: u32,
-    pub gap: u32,
+    pub length: LineLength,
+    pub thickness: LineThickness,
+    pub gap: LineGap,
     /// Hide the top arm (T-style).
     pub t_style: bool,
     pub color: Rgba,
@@ -42,7 +42,7 @@ impl Lines {
     /// Whether any line is drawn. The renderer, the shared centre and the editor's
     /// parity hint all go by this.
     pub fn visible(&self) -> bool {
-        self.enabled && self.length > 0
+        self.enabled && self.length.get() > 0
     }
 }
 
@@ -50,9 +50,9 @@ impl Default for Lines {
     fn default() -> Self {
         Self {
             enabled: true,
-            length: 8,
-            thickness: 2,
-            gap: 4,
+            length: LineLength::new(8),
+            thickness: LineThickness::new(2),
+            gap: LineGap::new(4),
             t_style: false,
             color: [0, 255, 0, 255],
             adaptive: false,
@@ -72,7 +72,7 @@ pub enum DotShape {
 #[serde(default)]
 pub struct Dot {
     pub enabled: bool,
-    pub size: u32,
+    pub size: DotSize,
     pub shape: DotShape,
     pub color: Rgba,
     /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
@@ -84,7 +84,7 @@ impl Default for Dot {
     fn default() -> Self {
         Self {
             enabled: false,
-            size: 2,
+            size: DotSize::new(2),
             shape: DotShape::Square,
             color: [0, 255, 0, 255],
             adaptive: false,
@@ -97,8 +97,8 @@ impl Default for Dot {
 #[serde(default)]
 pub struct Ring {
     pub enabled: bool,
-    pub radius: u32,
-    pub thickness: u32,
+    pub radius: RingRadius,
+    pub thickness: RingThickness,
     pub color: Rgba,
     /// The color follows the background (see [`Crosshair::with_adaptive`]); its alpha stays.
     pub adaptive: bool,
@@ -109,8 +109,8 @@ impl Default for Ring {
     fn default() -> Self {
         Self {
             enabled: false,
-            radius: 12,
-            thickness: 1,
+            radius: RingRadius::new(12),
+            thickness: RingThickness::new(1),
             color: [0, 255, 0, 255],
             adaptive: false,
             outline: Outline { enabled: false, ..Outline::default() },
@@ -149,7 +149,7 @@ impl Default for Spread {
 pub struct ImageLayer {
     /// PNG file, base64. Empty = no image.
     pub png: String,
-    pub scale: f32,
+    pub scale: ImageScale,
     /// Filled in by `sanitize` from the PNG header, never trusted from input.
     #[serde(skip)]
     pub size: (u32, u32),
@@ -157,7 +157,7 @@ pub struct ImageLayer {
 
 impl Default for ImageLayer {
     fn default() -> Self {
-        Self { png: String::new(), scale: 1.0, size: (0, 0) }
+        Self { png: String::new(), scale: ImageScale::new(1.0), size: (0, 0) }
     }
 }
 
@@ -183,7 +183,7 @@ impl ImageLayer {
             MAX_IMAGE_BYTES / 1024
         ))?;
         tiny_skia::Pixmap::decode_png(bytes).map_err(|e| format!("{} {e}", t("Broken PNG:", "Defektes PNG:")))?;
-        Ok(Self { png: STANDARD.encode(bytes), scale: 1.0, size })
+        Ok(Self { png: STANDARD.encode(bytes), scale: ImageScale::new(1.0), size })
     }
 }
 
@@ -281,10 +281,6 @@ impl Crosshair {
     }
 }
 
-pub(super) fn clamp_outline(o: &mut Outline) {
-    o.thickness = clamp_to(o.thickness, &OUTLINE);
-}
-
 impl Crosshair {
     pub fn sanitize(&mut self) {
         truncate_chars(&mut self.name, 64);
@@ -299,17 +295,7 @@ impl Crosshair {
         if std::mem::take(&mut self.adaptive_color) {
             self.each_color(|_, adaptive, _| *adaptive = true);
         }
-        let l = &mut self.lines;
-        l.length = clamp_to(l.length, &LINE_LENGTH);
-        l.thickness = clamp_to(l.thickness, &LINE_THICKNESS);
-        l.gap = clamp_to(l.gap, &LINE_GAP);
         self.spread.amount = clamp_to(self.spread.amount, &SPREAD);
-        clamp_outline(&mut l.outline);
-        self.dot.size = clamp_to(self.dot.size, &DOT_SIZE);
-        clamp_outline(&mut self.dot.outline);
-        self.ring.radius = clamp_to(self.ring.radius, &RING_RADIUS);
-        self.ring.thickness = clamp_to(self.ring.thickness, &RING_THICKNESS);
-        clamp_outline(&mut self.ring.outline);
         if let Some(l) = &mut self.lenses {
             l.zoom.sanitize();
             l.invert.sanitize();
@@ -318,7 +304,6 @@ impl Crosshair {
             l.motion.sanitize();
         }
         let img = &mut self.image;
-        img.scale = clamp_to(finite_or(img.scale, 1.0), &IMAGE_SCALE);
         match img.bytes().as_deref().and_then(ImageLayer::png_size) {
             Some(size) => img.size = size,
             None => *img = ImageLayer::default(),
@@ -354,17 +339,17 @@ impl Crosshair {
     /// be 0 stay at least 1. At 1 every size stays as it is.
     pub(super) fn drawn(&self, s: f32) -> Drawn {
         let px = |v: u32, min: u32| if s == 1.0 { v } else { ((v as f32 * s).round() as u32).max(min) };
-        let outline = |o: &Outline| DrawnOutline { enabled: o.enabled, thickness: px(o.thickness, 1), color: o.color };
+        let outline = |o: &Outline| DrawnOutline { enabled: o.enabled, thickness: px(o.thickness.get(), 1), color: o.color };
         let (l, d, r) = (&self.lines, &self.dot, &self.ring);
         Drawn {
             opacity: self.opacity,
             rotation: self.rotation,
             offset_x: self.offset_x,
             offset_y: self.offset_y,
-            lines: DrawnLines { enabled: l.enabled, length: px(l.length, 0), thickness: px(l.thickness, 1), gap: px(l.gap, 0), t_style: l.t_style, color: l.color, outline: outline(&l.outline) },
-            dot: DrawnDot { enabled: d.enabled, size: px(d.size, 1), shape: d.shape, color: d.color, outline: outline(&d.outline) },
-            ring: DrawnRing { enabled: r.enabled, radius: px(r.radius, 1), thickness: px(r.thickness, 1), color: r.color, outline: outline(&r.outline) },
-            image: DrawnImage { png: self.image.png.clone(), size: self.image.size, scale: self.image.scale * s },
+            lines: DrawnLines { enabled: l.enabled, length: px(l.length.get(), 0), thickness: px(l.thickness.get(), 1), gap: px(l.gap.get(), 0), t_style: l.t_style, color: l.color, outline: outline(&l.outline) },
+            dot: DrawnDot { enabled: d.enabled, size: px(d.size.get(), 1), shape: d.shape, color: d.color, outline: outline(&d.outline) },
+            ring: DrawnRing { enabled: r.enabled, radius: px(r.radius.get(), 1), thickness: px(r.thickness.get(), 1), color: r.color, outline: outline(&r.outline) },
+            image: DrawnImage { png: self.image.png.clone(), size: self.image.size, scale: self.image.scale.get() * s },
             layers: self.layers.iter().map(|l| l.drawn(s)).collect(),
         }
     }
@@ -573,29 +558,29 @@ pub fn presets() -> Vec<Crosshair> {
     let base = |name: &str| Crosshair { name: name.into(), ..Crosshair::default() };
     vec![
         base("Classic"),
-        Crosshair { lines: Lines { length: 5, thickness: 1, gap: 2, color: cyan, ..Lines::default() }, ..base("Small precise") },
+        Crosshair { lines: Lines { length: 5.into(), thickness: 1.into(), gap: 2.into(), color: cyan, ..Lines::default() }, ..base("Small precise") },
         Crosshair {
             lines: Lines { enabled: false, ..Lines::default() },
-            dot: Dot { enabled: true, size: 4, shape: DotShape::Circle, color: [255, 40, 40, 255], ..Dot::default() },
+            dot: Dot { enabled: true, size: 4.into(), shape: DotShape::Circle, color: [255, 40, 40, 255], ..Dot::default() },
             ..base("Red dot")
         },
-        Crosshair { dot: Dot { enabled: true, ..Dot::default() }, lines: Lines { gap: 3, ..Lines::default() }, ..base("Cross + dot") },
+        Crosshair { dot: Dot { enabled: true, ..Dot::default() }, lines: Lines { gap: 3.into(), ..Lines::default() }, ..base("Cross + dot") },
         Crosshair { lines: Lines { t_style: true, ..Lines::default() }, ..base("T-shape") },
-        Crosshair { rotation: 45.0, lines: Lines { gap: 3, length: 7, ..Lines::default() }, ..base("X") },
+        Crosshair { rotation: 45.0, lines: Lines { gap: 3.into(), length: 7.into(), ..Lines::default() }, ..base("X") },
         Crosshair {
             lines: Lines { enabled: false, ..Lines::default() },
-            dot: Dot { enabled: true, size: 2, color: green, ..Dot::default() },
-            ring: Ring { enabled: true, radius: 14, thickness: 2, color: green, adaptive: false, outline: Outline::default() },
+            dot: Dot { enabled: true, size: 2.into(), color: green, ..Dot::default() },
+            ring: Ring { enabled: true, radius: 14.into(), thickness: 2.into(), color: green, adaptive: false, outline: Outline::default() },
             ..base("Circle dot")
         },
         Crosshair {
-            lines: Lines { length: 60, thickness: 1, gap: 6, color: [0, 0, 0, 255], outline: off, ..Lines::default() },
-            dot: Dot { enabled: true, size: 2, color: [255, 0, 0, 255], outline: off, ..Dot::default() },
+            lines: Lines { length: 60.into(), thickness: 1.into(), gap: 6.into(), color: [0, 0, 0, 255], outline: off, ..Lines::default() },
+            dot: Dot { enabled: true, size: 2.into(), color: [255, 0, 0, 255], outline: off, ..Dot::default() },
             ..base("Sniper")
         },
         Crosshair {
-            lines: Lines { length: 4, thickness: 2, gap: 8, color: [255, 0, 255, 255], ..Lines::default() },
-            ring: Ring { enabled: true, radius: 20, thickness: 1, color: [255, 0, 255, 160], ..Ring::default() },
+            lines: Lines { length: 4.into(), thickness: 2.into(), gap: 8.into(), color: [255, 0, 255, 255], ..Lines::default() },
+            ring: Ring { enabled: true, radius: 20.into(), thickness: 1.into(), color: [255, 0, 255, 160], ..Ring::default() },
             ..base("Shotgun")
         },
     ]
@@ -610,7 +595,7 @@ mod tests {
     #[test]
     fn scale_cannot_blow_up_a_huge_crosshair() {
         let mut c = Crosshair { scale: Scale::new(3.0), ..Crosshair::default() };
-        (c.lines.gap, c.lines.length, c.lines.thickness) = (MAX_LEN, MAX_LEN, MAX_THICK);
+        (c.lines.gap, c.lines.length, c.lines.thickness) = (MAX_LEN.into(), MAX_LEN.into(), MAX_THICK.into());
         c.sanitize();
         assert!(c.scale.get() < 3.0, "scale capped: {}", c.scale.get());
         assert!(c.reach() as f32 * c.scale.get() <= MAX_SCALED_REACH + 0.5);
@@ -644,13 +629,13 @@ mod tests {
 
     #[test]
     fn only_a_crosshair_quick_to_redraw_plays() {
-        let pulse = Layer { shape: Shape::Dot { size: 6 }, animation: Some(Animation::default()), ..Layer::default() };
+        let pulse = Layer { shape: Shape::Dot { size: 6.into() }, animation: Some(Animation::default()), ..Layer::default() };
         let mut c = Crosshair { layers: vec![pulse; MAX_LAYERS].into(), ..Crosshair::default() };
         c.sanitize();
         assert!(c.animated() && c.frame_pixels() * 10 < MAX_FRAME_PIXELS, "small pulsing layers play: {}", c.frame_pixels());
         // As large as sanitize allows: it holds its first pose and keeps every value.
         c.scale = Scale::new(*SCALE.end());
-        (c.lines.length, c.lines.gap) = (*LINE_LENGTH.end(), *LINE_GAP.end());
+        (c.lines.length, c.lines.gap) = (LineLength::new(*LINE_LENGTH.end()), LineGap::new(*LINE_GAP.end()));
         c.sanitize();
         let kept = c.clone();
         assert!(!c.animated() && c.frame_pixels() > MAX_FRAME_PIXELS);
@@ -662,7 +647,7 @@ mod tests {
     fn lines_are_visible_only_when_on_and_long() {
         assert!(Lines::default().visible());
         assert!(!Lines { enabled: false, ..Lines::default() }.visible());
-        assert!(!Lines { length: 0, ..Lines::default() }.visible());
+        assert!(!Lines { length: 0.into(), ..Lines::default() }.visible());
     }
 
     #[test]

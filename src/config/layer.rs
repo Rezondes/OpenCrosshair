@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind")]
 pub enum Shape {
     /// Four arms around a gap, like the lines.
-    Cross { length: u32, thickness: u32, gap: u32 },
+    Cross { length: LayerSize, thickness: LineThickness, gap: LayerSize },
     /// A filled circle `size` pixels across.
-    Dot { size: u32 },
-    Ring { radius: u32, thickness: u32 },
+    Dot { size: DotSize },
+    Ring { radius: LayerSize, thickness: RingThickness },
     /// Filled, `width` by `height` pixels.
-    Rect { width: u32, height: u32 },
+    Rect { width: RectSide, height: RectSide },
     /// Its own colors; the layer's color and outline do not apply.
     Pixels(PixelArt),
 }
@@ -29,7 +29,7 @@ pub struct PixelArt {
     pub width: GridSide,
     pub height: GridSide,
     /// Screen pixels per cell side, at scale 1.
-    pub pixel: u32,
+    pub pixel: PixelSize,
     /// `width * height` RGBA cells (not premultiplied), row by row, base64: at most
     /// 4 KB, so share codes stay short. `sanitize` clears cells that do not fit the grid.
     pub cells: String,
@@ -37,7 +37,7 @@ pub struct PixelArt {
 
 impl Default for PixelArt {
     fn default() -> Self {
-        Self { width: GridSide::new(8), height: GridSide::new(8), pixel: 2, cells: STANDARD.encode([0u8; 8 * 8 * 4]) }
+        Self { width: GridSide::new(8), height: GridSide::new(8), pixel: PixelSize::new(2), cells: STANDARD.encode([0u8; 8 * 8 * 4]) }
     }
 }
 
@@ -72,10 +72,10 @@ impl Shape {
     /// One of each kind, at its starting size.
     pub fn kinds() -> [Shape; 5] {
         [
-            Shape::Cross { length: 6, thickness: 2, gap: 3 },
-            Shape::Dot { size: 4 },
-            Shape::Ring { radius: 10, thickness: 1 },
-            Shape::Rect { width: 10, height: 4 },
+            Shape::Cross { length: 6.into(), thickness: 2.into(), gap: 3.into() },
+            Shape::Dot { size: 4.into() },
+            Shape::Ring { radius: 10.into(), thickness: 1.into() },
+            Shape::Rect { width: 10.into(), height: 4.into() },
             Shape::Pixels(PixelArt::default()),
         ]
     }
@@ -232,7 +232,7 @@ impl Default for Layer {
 #[derive(Clone, PartialEq, Debug)]
 pub struct DrawnLayer {
     pub visible: bool,
-    pub shape: Shape,
+    pub shape: DrawnShape,
     pub color: Rgba,
     pub outline: DrawnOutline,
     pub offset_x: i32,
@@ -243,6 +243,17 @@ pub struct DrawnLayer {
     pub animation: Option<Animation>,
 }
 
+/// A layer's shape as drawn, see [`DrawnLayer`].
+#[derive(Clone, PartialEq, Debug)]
+pub enum DrawnShape {
+    Cross { length: u32, thickness: u32, gap: u32 },
+    Dot { size: u32 },
+    Ring { radius: u32, thickness: u32 },
+    Rect { width: u32, height: u32 },
+    /// The cells of `art`, each `pixel` screen pixels wide (`art.pixel` is unscaled).
+    Pixels { art: PixelArt, pixel: u32 },
+}
+
 impl DrawnLayer {
     /// Cross, dot and circle as a crosshair with only that part on, centered and
     /// unturned, so they draw and measure exactly like the lines, dot and ring.
@@ -251,10 +262,10 @@ impl DrawnLayer {
         c.lines.enabled = false;
         let (color, outline) = (self.color, self.outline);
         match self.shape {
-            Shape::Cross { length, thickness, gap } => c.lines = DrawnLines { enabled: true, length, thickness, gap, t_style: false, color, outline },
-            Shape::Dot { size } => c.dot = DrawnDot { enabled: true, size, shape: DotShape::Circle, color, outline },
-            Shape::Ring { radius, thickness } => c.ring = DrawnRing { enabled: true, radius, thickness, color, outline },
-            Shape::Rect { .. } | Shape::Pixels(_) => return None,
+            DrawnShape::Cross { length, thickness, gap } => c.lines = DrawnLines { enabled: true, length, thickness, gap, t_style: false, color, outline },
+            DrawnShape::Dot { size } => c.dot = DrawnDot { enabled: true, size, shape: DotShape::Circle, color, outline },
+            DrawnShape::Ring { radius, thickness } => c.ring = DrawnRing { enabled: true, radius, thickness, color, outline },
+            DrawnShape::Rect { .. } | DrawnShape::Pixels { .. } => return None,
         }
         Some(c)
     }
@@ -262,8 +273,8 @@ impl DrawnLayer {
     /// Distance from the layer's center to its farthest pixel, unturned.
     pub fn shape_reach(&self) -> u32 {
         match &self.shape {
-            Shape::Rect { width, height } => (*width).max(*height).div_ceil(2) + self.outline.width(),
-            Shape::Pixels(a) => (a.width.get().max(a.height.get()) * a.pixel).div_ceil(2),
+            DrawnShape::Rect { width, height } => (*width).max(*height).div_ceil(2) + self.outline.width(),
+            DrawnShape::Pixels { art, pixel } => (art.width.get().max(art.height.get()) * pixel).div_ceil(2),
             _ => self.part().map_or(0, |c| c.reach()),
         }
     }
@@ -290,7 +301,7 @@ impl DrawnLayer {
         }
         // Without the pixel art cells: only the sizes count, and this runs per keyframe.
         let shape = match &self.shape {
-            Shape::Pixels(a) => Shape::Pixels(PixelArt { cells: String::new(), ..*a }),
+            DrawnShape::Pixels { art, pixel } => DrawnShape::Pixels { art: PixelArt { cells: String::new(), ..*art }, pixel: *pixel },
             other => other.clone(),
         };
         let mut l = DrawnLayer { shape, animation: None, ..*self };
@@ -302,21 +313,21 @@ impl DrawnLayer {
     pub(super) fn scale_sizes(&mut self, s: f32) {
         let px = |v: &mut u32, min: u32| *v = ((*v as f32 * s).round() as u32).max(min);
         match &mut self.shape {
-            Shape::Cross { length, thickness, gap } => {
+            DrawnShape::Cross { length, thickness, gap } => {
                 px(length, 0);
                 px(gap, 0);
                 px(thickness, 1);
             }
-            Shape::Dot { size } => px(size, 1),
-            Shape::Ring { radius, thickness } => {
+            DrawnShape::Dot { size } => px(size, 1),
+            DrawnShape::Ring { radius, thickness } => {
                 px(radius, 0);
                 px(thickness, 1);
             }
-            Shape::Rect { width, height } => {
+            DrawnShape::Rect { width, height } => {
                 px(width, 1);
                 px(height, 1);
             }
-            Shape::Pixels(a) => px(&mut a.pixel, 1),
+            DrawnShape::Pixels { pixel, .. } => px(pixel, 1),
         }
         px(&mut self.outline.thickness, 1);
     }
@@ -326,11 +337,18 @@ impl Layer {
     /// The layer as drawn at `s` times its size, offsets too, see [`Crosshair::scaled`].
     pub(super) fn drawn(&self, s: f32) -> DrawnLayer {
         let o = self.outline;
+        let shape = match &self.shape {
+            Shape::Cross { length, thickness, gap } => DrawnShape::Cross { length: length.get(), thickness: thickness.get(), gap: gap.get() },
+            Shape::Dot { size } => DrawnShape::Dot { size: size.get() },
+            Shape::Ring { radius, thickness } => DrawnShape::Ring { radius: radius.get(), thickness: thickness.get() },
+            Shape::Rect { width, height } => DrawnShape::Rect { width: width.get(), height: height.get() },
+            Shape::Pixels(art) => DrawnShape::Pixels { art: art.clone(), pixel: art.pixel.get() },
+        };
         let mut l = DrawnLayer {
             visible: self.visible,
-            shape: self.shape.clone(),
+            shape,
             color: self.color,
-            outline: DrawnOutline { enabled: o.enabled, thickness: o.thickness, color: o.color },
+            outline: DrawnOutline { enabled: o.enabled, thickness: o.thickness.get(), color: o.color },
             offset_x: self.offset_x,
             offset_y: self.offset_y,
             rotation: self.rotation,
@@ -356,28 +374,10 @@ impl Layer {
         self.rotation = finite_or(self.rotation, 0.0).rem_euclid(360.0);
         self.offset_x = clamp_to(self.offset_x, &LAYER_OFFSET);
         self.offset_y = clamp_to(self.offset_y, &LAYER_OFFSET);
-        clamp_outline(&mut self.outline);
-        match &mut self.shape {
-            Shape::Cross { length, thickness, gap } => {
-                *length = clamp_to(*length, &LAYER_SIZE);
-                *gap = clamp_to(*gap, &LAYER_SIZE);
-                *thickness = clamp_to(*thickness, &LINE_THICKNESS);
-            }
-            Shape::Dot { size } => *size = clamp_to(*size, &DOT_SIZE),
-            Shape::Ring { radius, thickness } => {
-                *radius = clamp_to(*radius, &LAYER_SIZE);
-                *thickness = clamp_to(*thickness, &RING_THICKNESS);
-            }
-            Shape::Rect { width, height } => {
-                *width = clamp_to(*width, &RECT_SIDE);
-                *height = clamp_to(*height, &RECT_SIDE);
-            }
-            Shape::Pixels(a) => {
-                a.pixel = clamp_to(a.pixel, &PIXEL_SIZE);
-                // Cells that do not fit the grid are cleared.
-                let cells = a.rgba();
-                a.set_rgba(&cells);
-            }
+        if let Shape::Pixels(a) = &mut self.shape {
+            // Cells that do not fit the grid are cleared.
+            let cells = a.rgba();
+            a.set_rgba(&cells);
         }
         if let Some(a) = &mut self.animation {
             a.sanitize();
@@ -403,8 +403,8 @@ mod tests {
     fn layers_are_shared() {
         let c = Crosshair {
             layers: vec![
-                Layer { name: "Ring".into(), shape: Shape::Ring { radius: 20, thickness: 2 }, offset_x: -7, rotation: 30.0, opacity: 0.5, animation: Some(Animation::default()), ..Layer::default() },
-                Layer { visible: false, shape: Shape::Rect { width: 9, height: 3 }, color: [255, 0, 0, 128], ..Layer::default() },
+                Layer { name: "Ring".into(), shape: Shape::Ring { radius: 20.into(), thickness: 2.into() }, offset_x: -7, rotation: 30.0, opacity: 0.5, animation: Some(Animation::default()), ..Layer::default() },
+                Layer { visible: false, shape: Shape::Rect { width: 9.into(), height: 3.into() }, color: [255, 0, 0, 128], ..Layer::default() },
             ]
             .into(),
             ..Crosshair::default()
@@ -416,8 +416,8 @@ mod tests {
     fn layers_are_clamped_and_cannot_blow_up_the_texture() {
         let huge = Layer {
             name: "x".repeat(100),
-            shape: Shape::Cross { length: u32::MAX, thickness: u32::MAX, gap: u32::MAX },
-            outline: Outline { thickness: u32::MAX, ..Outline::default() },
+            shape: Shape::Cross { length: u32::MAX.into(), thickness: u32::MAX.into(), gap: u32::MAX.into() },
+            outline: Outline { thickness: u32::MAX.into(), ..Outline::default() },
             offset_x: i32::MIN,
             offset_y: i32::MAX,
             rotation: f32::NAN,
@@ -434,9 +434,9 @@ mod tests {
         let k = Keyframe { at_ms: *LOOP_MS.end(), offset_x: *KEY_OFFSET.end(), offset_y: *KEY_OFFSET.start(), rotation: 0.0, scale: *KEY_SCALE.end(), opacity: 0.0 };
         assert_eq!(a.keyframes[0], k);
         let l = &c.layers[0];
-        assert_eq!(l.shape, Shape::Cross { length: *LAYER_SIZE.end(), thickness: *LINE_THICKNESS.end(), gap: *LAYER_SIZE.end() });
+        assert_eq!(l.shape, Shape::Cross { length: LayerSize::new(*LAYER_SIZE.end()), thickness: LineThickness::new(*LINE_THICKNESS.end()), gap: LayerSize::new(*LAYER_SIZE.end()) });
         assert_eq!((l.offset_x, l.offset_y, l.rotation, l.opacity), (*LAYER_OFFSET.start(), *LAYER_OFFSET.end(), 0.0, 1.0));
-        assert_eq!((l.outline.thickness, l.name.chars().count()), (*OUTLINE.end(), 32));
+        assert_eq!((l.outline.thickness.get(), l.name.chars().count()), (*OUTLINE.end(), 32));
         assert!(c.reach() as f32 * c.scale.get() <= MAX_SCALED_REACH + 0.5, "scale capped: {}", c.scale.get());
         assert!(c.reach() as f32 <= MAX_SCALED_REACH, "a layer at every limit fits unscaled");
         assert!(!c.animated(), "too big to redraw for every frame: {} px", c.frame_pixels());
@@ -448,10 +448,10 @@ mod tests {
         art.set_rgba(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let shared = Crosshair { layers: vec![Layer { shape: Shape::Pixels(art.clone()), ..Layer::default() }].into(), ..Crosshair::default() };
         assert_eq!(Crosshair::from_share_code(&shared.to_share_code()).unwrap(), shared, "pixel art is shared");
-        let mut l = Layer { shape: Shape::Pixels(PixelArt { width: GridSide::new(999), height: GridSide::new(0), pixel: 99, ..art.clone() }), ..Layer::default() };
+        let mut l = Layer { shape: Shape::Pixels(PixelArt { width: GridSide::new(999), height: GridSide::new(0), pixel: PixelSize::new(99), ..art.clone() }), ..Layer::default() };
         l.sanitize();
         let Shape::Pixels(a) = &l.shape else { unreachable!() };
-        assert_eq!((a.width.get(), a.height.get(), a.pixel), (*GRID_SIDE.end(), 1, *PIXEL_SIZE.end()));
+        assert_eq!((a.width.get(), a.height.get(), a.pixel.get()), (*GRID_SIDE.end(), 1, *PIXEL_SIZE.end()));
         assert_eq!(a.rgba(), vec![0; 32 * 4], "cells of another size are cleared");
         art.resize(GridSide::new(3), GridSide::new(2));
         assert_eq!(art.rgba(), [[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0], [0; 12]].concat(), "kept from the top left");
@@ -496,13 +496,13 @@ mod tests {
     fn a_shown_pose_changes_only_the_copy() {
         let key = |at_ms, offset_x, rotation, scale, opacity| Keyframe { at_ms, offset_x, offset_y: 0, rotation, scale, opacity };
         let animation = Animation { length_ms: 1000, ease: false, keyframes: vec![key(0, 0, 0.0, 1.0, 1.0), key(500, 20, 90.0, 2.0, 0.5)].into() };
-        let moving = Layer { shape: Shape::Rect { width: 4, height: 2 }, offset_x: 3, rotation: 10.0, opacity: 0.8, animation: Some(animation), ..Layer::default() };
-        let still = Layer { shape: Shape::Dot { size: 3 }, ..Layer::default() };
+        let moving = Layer { shape: Shape::Rect { width: 4.into(), height: 2.into() }, offset_x: 3, rotation: 10.0, opacity: 0.8, animation: Some(animation), ..Layer::default() };
+        let still = Layer { shape: Shape::Dot { size: 3.into() }, ..Layer::default() };
         let c = Crosshair { layers: vec![moving, still.clone()].into(), ..Crosshair::default() };
         assert!(c.animated());
         let shown = c.at(500);
         let l = &shown.layers[0];
-        assert_eq!((l.offset_x, l.rotation, l.opacity, &l.shape), (23, 100.0, 0.4, &Shape::Rect { width: 8, height: 4 }));
+        assert_eq!((l.offset_x, l.rotation, l.opacity, &l.shape), (23, 100.0, 0.4, &DrawnShape::Rect { width: 8, height: 4 }));
         assert!(l.animation.is_none() && shown.layers[1] == still.drawn(1.0));
         assert_eq!(c.layers[0].offset_x, 3, "the stored layer keeps its values");
         let hidden = Crosshair { layers: vec![Layer { visible: false, ..c.layers[0].clone() }].into(), ..c.clone() };

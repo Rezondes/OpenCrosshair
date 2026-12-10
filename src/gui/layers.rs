@@ -254,18 +254,18 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
             ui.end_row();
             match &mut l.shape {
                 Shape::Cross { length, thickness, gap } => {
-                    slider(ui, t("Length", "Länge"), length, config::LAYER_SIZE);
-                    slider(ui, t("Thickness", "Dicke"), thickness, config::LINE_THICKNESS);
-                    slider(ui, t("Gap", "Abstand"), gap, config::LAYER_SIZE);
+                    length.edit(|v| slider(ui, t("Length", "Länge"), v, config::LAYER_SIZE));
+                    thickness.edit(|v| slider(ui, t("Thickness", "Dicke"), v, config::LINE_THICKNESS));
+                    gap.edit(|v| slider(ui, t("Gap", "Abstand"), v, config::LAYER_SIZE));
                 }
-                Shape::Dot { size } => slider(ui, t("Size", "Größe"), size, config::DOT_SIZE),
+                Shape::Dot { size } => size.edit(|v| slider(ui, t("Size", "Größe"), v, config::DOT_SIZE)),
                 Shape::Ring { radius, thickness } => {
-                    slider(ui, t("Radius", "Radius"), radius, config::LAYER_SIZE);
-                    slider(ui, t("Thickness", "Dicke"), thickness, config::RING_THICKNESS);
+                    radius.edit(|v| slider(ui, t("Radius", "Radius"), v, config::LAYER_SIZE));
+                    thickness.edit(|v| slider(ui, t("Thickness", "Dicke"), v, config::RING_THICKNESS));
                 }
                 Shape::Rect { width, height } => {
-                    slider(ui, t("Width", "Breite"), width, config::RECT_SIDE);
-                    slider(ui, t("Height", "Höhe"), height, config::RECT_SIDE);
+                    width.edit(|v| slider(ui, t("Width", "Breite"), v, config::RECT_SIDE));
+                    height.edit(|v| slider(ui, t("Height", "Höhe"), v, config::RECT_SIDE));
                 }
                 Shape::Pixels(art) => {
                     ui.label(t("Cells", "Zellen")).on_hover_text(t("Width and height of the grid. Cells outside a smaller grid are lost.", "Breite und Höhe des Rasters. Zellen außerhalb eines kleineren Rasters gehen verloren."));
@@ -279,7 +279,7 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
                         }
                     });
                     ui.end_row();
-                    slider(ui, t("Pixel size", "Pixelgröße"), &mut art.pixel, config::PIXEL_SIZE);
+                    art.pixel.edit(|v| slider(ui, t("Pixel size", "Pixelgröße"), v, config::PIXEL_SIZE));
                 }
             }
             if !matches!(l.shape, Shape::Pixels(_)) {

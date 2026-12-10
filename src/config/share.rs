@@ -55,7 +55,7 @@ mod tests {
     fn share_code_roundtrip_and_clamp() {
         let mut c = Crosshair::default();
         c.name = "Test".into();
-        c.lines.length = 42;
+        c.lines.length = 42.into();
         c.ring.enabled = true;
         c.games = vec!["secret.exe".into()];
         let back = Crosshair::from_share_code(&c.to_share_code()).unwrap();
@@ -64,7 +64,7 @@ mod tests {
         // Hostile values get clamped, garbage is rejected.
         let evil = r#"{"lines":{"length":4000000000,"thickness":0},"opacity":7.0,"image":{"png":"bm90IGEgcG5n"}}"#;
         let e = Crosshair::from_share_code(evil).unwrap();
-        assert_eq!((e.lines.length, e.lines.thickness, e.opacity), (MAX_LEN, 1, 1.0));
+        assert_eq!((e.lines.length.get(), e.lines.thickness.get(), e.opacity), (MAX_LEN, 1, 1.0));
         assert!(e.image.png.is_empty(), "non-PNG image is dropped");
         assert!(Crosshair::from_share_code("OCH1:!!!").is_err());
         assert!(Crosshair::from_share_code("hello").is_err());
@@ -75,7 +75,7 @@ mod tests {
         // Written before `scale` existed.
         let old = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(r#"{"name":"Old","rotation":0.0,"offset_x":3,"lines":{"gap":2}}"#));
         let c = Crosshair::from_share_code(&old).unwrap();
-        assert_eq!((c.name.as_str(), c.scale.get(), c.offset_x, c.lines.gap), ("Old", 1.0, 3, 2));
+        assert_eq!((c.name.as_str(), c.scale.get(), c.offset_x, c.lines.gap), ("Old", 1.0, 3, 2.into()));
         let c = Crosshair { scale: Scale::new(2.5), ..c };
         assert_eq!(Crosshair::from_share_code(&c.to_share_code()).unwrap().scale.get(), 2.5, "scale is shared");
     }

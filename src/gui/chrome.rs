@@ -326,7 +326,7 @@ mod tests {
         let named = |n: &str| Crosshair { name: n.into(), ..Crosshair::default() };
         let was = vec![named("A"), named("B"), named("C")];
         let mut edited = was.clone();
-        edited[1].lines.length += 1;
+        edited[1].lines.length.edit(|v| *v += 1);
         assert!(!profiles_rearranged(&was, &edited));
         assert!(!profiles_rearranged(&was, &was));
         let mut moved = was.clone();

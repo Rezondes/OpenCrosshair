@@ -152,13 +152,13 @@ impl Cs {
     /// is as large as the lines are thick.
     fn crosshair(&self) -> Crosshair {
         let px = |v: f32| v.round().max(0.0) as u32;
-        let outline = Outline { enabled: self.outline.is_some(), thickness: px(self.outline.unwrap_or(1.0)).max(1), color: self.outline_color, adaptive: false };
+        let outline = Outline { enabled: self.outline.is_some(), thickness: px(self.outline.unwrap_or(1.0)).max(1).into(), color: self.outline_color, adaptive: false };
         let (length, thickness, gap, color) = (px(self.length), px(self.thickness).max(1), px(self.gap), self.color);
         Crosshair {
             name: t("CS crosshair", "CS-Crosshair").into(),
-            lines: Lines { enabled: self.shape == Shape::Cross, length, thickness, gap, t_style: self.t_style, color, adaptive: false, outline },
-            dot: Dot { enabled: self.dot || self.shape == Shape::DotOnly, size: thickness, color, outline, ..Dot::default() },
-            ring: Ring { enabled: self.shape == Shape::Circle, radius: (gap + length / 2).max(1), thickness, color, adaptive: false, outline },
+            lines: Lines { enabled: self.shape == Shape::Cross, length: length.into(), thickness: thickness.into(), gap: gap.into(), t_style: self.t_style, color, adaptive: false, outline },
+            dot: Dot { enabled: self.dot || self.shape == Shape::DotOnly, size: thickness.into(), color, outline, ..Dot::default() },
+            ring: Ring { enabled: self.shape == Shape::Circle, radius: (gap + length / 2).max(1).into(), thickness: thickness.into(), color, adaptive: false, outline },
             ..Crosshair::default()
         }
     }
@@ -211,8 +211,8 @@ mod tests {
         let a = Crosshair::from_share_code("CSGO-Cn37R-YE7vo-pLCAL-aURmZ-z6zkG").unwrap();
         assert!(a.lines.enabled && a.lines.t_style && a.dot.enabled);
         assert_eq!(a.lines.color, [175, 81, 213, 137]);
-        assert_eq!((a.lines.outline.enabled, a.lines.outline.thickness), (true, 2));
-        assert_eq!((a.lines.gap, a.lines.thickness, a.lines.length), (3, 3, 10));
+        assert_eq!((a.lines.outline.enabled, a.lines.outline.thickness.get()), (true, 2));
+        assert_eq!((a.lines.gap.get(), a.lines.thickness.get(), a.lines.length.get()), (3, 3, 10));
         // B: preset color 1 without alpha, outline off.
         let b = Crosshair::from_share_code("CSGO-LibdP-VCVEd-ESayK-rSivi-2UBtG").unwrap();
         assert_eq!(b.lines.color, [50, 250, 50, 255]);
@@ -220,6 +220,6 @@ mod tests {
         // v3: dot only style at 1080p, pixel sizes kept.
         let v3 = Crosshair::from_share_code("CSGO-MnUCC-89iG7-2cVar-wy7Yn-amCpF").unwrap();
         assert!(!v3.lines.enabled && v3.dot.enabled && v3.dot.outline.enabled);
-        assert_eq!((v3.dot.size, v3.dot.color), (3, [252, 15, 192, 255]));
+        assert_eq!((v3.dot.size.get(), v3.dot.color), (3, [252, 15, 192, 255]));
     }
 }

@@ -238,12 +238,12 @@ mod tests {
         let before = st.cfg.clone();
         // The settings window edits a slider on profile 0 ...
         let mut edited = before.clone();
-        edited.profiles[0].lines.length = 30;
+        edited.profiles[0].lines.length = 30.into();
         // ... while a hotkey switches to profile 1 during that frame.
         st.cfg.active = 1;
         st.apply_gui_edit(&before, edited);
         assert_eq!(st.cfg.active, 1, "the switch survives");
-        assert_eq!(st.cfg.profiles[0].lines.length, 30, "the edit lands");
+        assert_eq!(st.cfg.profiles[0].lines.length.get(), 30, "the edit lands");
 
         // A switch made in the window itself still wins.
         let before = st.cfg.clone();

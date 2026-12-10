@@ -166,7 +166,7 @@ impl App {
         if !c.image.png.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(format!("{}x{} px, {}", c.image.size.0, c.image.size.1, t("scale", "Skalierung")));
-                ui.add(egui::Slider::new(&mut c.image.scale, config::IMAGE_SCALE).suffix("x").step_by(0.05));
+                c.image.scale.edit(|v| ui.add(egui::Slider::new(v, config::IMAGE_SCALE).suffix("x").step_by(0.05)));
             });
         }
         });
@@ -179,9 +179,9 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
     let l = &mut c.lines;
     let s = &mut c.spread;
     let reset = section(ui, "lines", t("Lines", "Linien"), &mut l.enabled, changed, |ui| {
-        slider(ui, t("Length", "Länge"), &mut l.length, config::LINE_LENGTH);
-        slider(ui, t("Thickness", "Dicke"), &mut l.thickness, config::LINE_THICKNESS);
-        slider(ui, t("Gap", "Abstand"), &mut l.gap, config::LINE_GAP);
+        l.length.edit(|v| slider(ui, t("Length", "Länge"), v, config::LINE_LENGTH));
+        l.thickness.edit(|v| slider(ui, t("Thickness", "Dicke"), v, config::LINE_THICKNESS));
+        l.gap.edit(|v| slider(ui, t("Gap", "Abstand"), v, config::LINE_GAP));
         ui.label(t("T-style", "T-Form"));
         ui.checkbox(&mut l.t_style, t("no top line", "ohne obere Linie"));
         ui.end_row();
@@ -214,12 +214,12 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
 
 fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     // Lines and dot share one center; mixed odd/even sizes cannot be both centered and sharp.
-    let parity_clash = c.lines.visible() && c.dot.shape == DotShape::Square && c.lines.thickness % 2 != c.dot.size % 2;
+    let parity_clash = c.lines.visible() && c.dot.shape == DotShape::Square && c.lines.thickness.get() % 2 != c.dot.size.get() % 2;
     let default = Crosshair::default();
     let changed = c.dot != default.dot;
     let d = &mut c.dot;
     let reset = section(ui, "dot", t("Center dot", "Mittelpunkt"), &mut d.enabled, changed, |ui| {
-        slider(ui, t("Size", "Größe"), &mut d.size, config::DOT_SIZE);
+        d.size.edit(|v| slider(ui, t("Size", "Größe"), v, config::DOT_SIZE));
         if parity_clash {
             ui.label("");
             ui.small(t(
@@ -243,8 +243,8 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     let changed = c.ring != default.ring;
     let r = &mut c.ring;
     let reset = section(ui, "ring", t("Circle", "Kreis"), &mut r.enabled, changed, |ui| {
-        slider(ui, t("Radius", "Radius"), &mut r.radius, config::RING_RADIUS);
-        slider(ui, t("Thickness", "Dicke"), &mut r.thickness, config::RING_THICKNESS);
+        r.radius.edit(|v| slider(ui, t("Radius", "Radius"), v, config::RING_RADIUS));
+        r.thickness.edit(|v| slider(ui, t("Thickness", "Dicke"), v, config::RING_THICKNESS));
         part_color(ui, &mut r.color, &mut r.adaptive);
         outline(ui, &mut r.outline);
     });
@@ -258,7 +258,7 @@ pub(super) fn outline(ui: &mut Ui, o: &mut Outline) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut o.enabled, "");
         ui.spacing_mut().slider_width = 70.0;
-        ui.add_enabled(o.enabled, egui::Slider::new(&mut o.thickness, config::OUTLINE));
+        o.thickness.edit(|v| ui.add_enabled(o.enabled, egui::Slider::new(v, config::OUTLINE)));
         ui.add_enabled_ui(o.enabled, |ui| {
             ui.color_edit_button_srgba_unmultiplied(&mut o.color);
             adaptive_toggle(ui, &mut o.adaptive);

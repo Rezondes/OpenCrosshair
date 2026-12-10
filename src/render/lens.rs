@@ -521,8 +521,8 @@ mod tests {
         cfg.zoom.border = 0;
         let mut c = Crosshair::default();
         c.lines.outline.enabled = false;
-        c.lines.thickness = 1;
-        c.dot = crate::config::Dot { enabled: true, size: 1, color: [255, 0, 0, 255], ..Default::default() };
+        c.lines.thickness = 1.into();
+        c.dot = crate::config::Dot { enabled: true, size: 1.into(), color: [255, 0, 0, 255], ..Default::default() };
         c.dot.outline.enabled = false;
         let cross = crosshair(&c);
         let (out, m, _) = run(&pipe(Some(&cfg.zoom), None, None), Some(&cross));
