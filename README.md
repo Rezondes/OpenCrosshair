@@ -16,7 +16,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
   - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; a key of its own steps it through 2x, 4x and 8x; smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp)
   - Color inversion
   - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten, color vision aids, Highlight red) plus auto contrast, contrast, brightness, mid tones, saturation, sharpness, a color vision aid (protan, deutan, tritan) and a hue highlight that keeps one hue vivid and grays out the rest
-- Lenses fade in and out (0 to 300 ms, 80 ms by default)
+- Lenses fade in and out (0 to 300 ms, 80 ms by default); a new magnification glides in over about 120 ms instead of jumping (can be turned off)
 - A profile can keep its own lens look (shapes, sizes, magnification, smoothing, filter); the lens keys stay the same for all profiles
 - HDR desktops work too: the lenses show them as on an SDR screen
 - The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two

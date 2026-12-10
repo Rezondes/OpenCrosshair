@@ -43,6 +43,9 @@ impl App {
             ui.label(t("Fade in and out", "Ein- und Ausblenden"));
             ui.add(egui::Slider::new(&mut cfg.lens_fade_ms, config::LENS_FADE_MS).suffix(" ms"));
             ui.end_row();
+            ui.label(t("Zoom changes", "Zoomwechsel"));
+            ui.checkbox(&mut cfg.smooth_zoom, t("glide to the new magnification", "zur neuen Vergrößerung gleiten"));
+            ui.end_row();
         });
         ui.add_space(theme::SP_2);
         // Side by side when both cards get their full width, stacked otherwise.

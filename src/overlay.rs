@@ -30,6 +30,16 @@ fn fade_toward(now: f32, on: bool, dt: f32, ms: u32) -> f32 {
     if on { (now + step).min(1.0) } else { (now - step).max(0.0) }
 }
 
+/// How long a new zoom factor takes to glide in, about.
+const ZOOM_GLIDE_MS: u32 = 120;
+
+/// Moves the shown zoom factor toward `to` with an ease-out over about `ms` milliseconds.
+/// Lands exactly on `to`, so an unchanged lens stops redrawing.
+fn glide_toward(now: f32, to: f32, dt: f32, ms: u32) -> f32 {
+    let next = if ms == 0 { to } else { now + (to - now) * (1.0 - (-dt * 5000.0 / ms as f32).exp()) };
+    if (to - next).abs() < 0.005 { to } else { next }
+}
+
 /// Opacity of the profile toast at `age`: full, then fading out; `None` once gone.
 fn toast_opacity(age: Duration) -> Option<f32> {
     const HOLD: f32 = 0.7;
@@ -150,6 +160,8 @@ pub fn run(shared: Arc<Shared>) {
     // Lens opacity, and the lenses last on, which keep showing while they fade out.
     let mut fade = 0.0;
     let mut held: [Option<Lens>; 3] = [None; 3];
+    // The magnification shown, gliding toward the configured one; None while no zoom lens shows.
+    let mut zoom_shown: Option<f32> = None;
     let mut last_tick = Instant::now();
 
     loop {
@@ -233,12 +245,20 @@ pub fn run(shared: Arc<Shared>) {
         // Not in the settings window: its sliders need the wheel.
         input::wheel::set_active(zoom.is_some() && cfg.zoom_wheel && !settings_focused);
         let on = Pipeline { zoom, invert, filter, grade: look.grade, levels, opacity: 1.0 };
-        fade = fade_toward(fade, !on.is_empty(), last_tick.elapsed().as_secs_f32(), cfg.lens_fade_ms);
+        let dt = last_tick.elapsed().as_secs_f32();
         last_tick = Instant::now();
+        fade = fade_toward(fade, !on.is_empty(), dt, cfg.lens_fade_ms);
         if !on.is_empty() {
             held = [zoom.copied(), invert.copied(), filter.copied()];
         } else if fade == 0.0 {
             held = [None; 3];
+        }
+        // Display only: the copy in `held` changes, the config keeps the target.
+        // Sizes and the shader both read this factor, so the capture always covers it.
+        let glide_ms = if cfg.smooth_zoom { ZOOM_GLIDE_MS } else { 0 };
+        zoom_shown = held[0].map(|z| zoom_shown.map_or(z.factor, |now| glide_toward(now, z.factor, dt, glide_ms)));
+        if let (Some(z), Some(f)) = (&mut held[0], zoom_shown) {
+            z.factor = f;
         }
         let pipeline = Pipeline { zoom: held[0].as_ref(), invert: held[1].as_ref(), filter: held[2].as_ref(), opacity: fade, ..on };
         // While zooming, the lens draws the crosshair magnified instead of this window.
@@ -394,6 +414,23 @@ mod tests {
         assert_eq!(fade_toward(o, true, 1.0, 80), 1.0, "never past full");
         assert_eq!(fade_toward(0.3, false, 1.0, 80), 0.0, "never below zero");
         assert_eq!(fade_toward(0.0, true, 0.001, 0), 1.0, "0 ms switches at once");
+    }
+
+    #[test]
+    fn zoom_glides_with_ease_out_and_lands_exactly() {
+        let mut f = 2.0;
+        let mut steps = vec![];
+        for _ in 0..30 {
+            let next = glide_toward(f, 4.0, 0.010, 120);
+            assert!(next >= f && next <= 4.0, "moves toward the target, never past it");
+            steps.push(next - f);
+            f = next;
+        }
+        assert_eq!(f, 4.0, "exactly on the target after 300 ms");
+        assert!(steps[1] < steps[0], "ease-out: fast first, slower after");
+        assert_eq!(glide_toward(4.0, 1.0, 0.001, 0), 1.0, "0 ms jumps");
+        let mid = glide_toward(2.0, 8.0, 0.030, 120);
+        assert!(glide_toward(mid, 1.0, 0.010, 120) < mid, "turns around on a new target");
     }
 
     #[test]

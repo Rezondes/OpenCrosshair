@@ -542,6 +542,8 @@ pub struct Config {
     pub grade: ColorGrade,
     /// How long the lenses take to fade in and out.
     pub lens_fade_ms: u32,
+    /// A new magnification glides in instead of jumping. Only the shown value moves.
+    pub smooth_zoom: bool,
     /// The mouse wheel changes the magnification while the zoom lens is on.
     pub zoom_wheel: bool,
     /// Ask GitHub for a newer release at startup. Off unless the user turns it on.
@@ -568,6 +570,7 @@ impl Default for Config {
             filter: Lens { shape: LensShape::Rect, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
             grade: ColorGrade::default(),
             lens_fade_ms: 80,
+            smooth_zoom: true,
             zoom_wheel: true,
             check_updates: false,
             hotkeys: Hotkeys::default(),
