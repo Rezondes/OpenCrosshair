@@ -14,28 +14,28 @@ struct Dib {
     screen: HDC,
     mem: HDC,
     bits: *mut u8,
-    side: i32,
+    size: (i32, i32),
 }
 
 impl Dib {
     fn new() -> Self {
         unsafe {
             let screen = GetDC(null_mut());
-            Self { screen, mem: CreateCompatibleDC(screen), bits: null_mut(), side: 0 }
+            Self { screen, mem: CreateCompatibleDC(screen), bits: null_mut(), size: (0, 0) }
         }
     }
 
-    /// Makes the bitmap `side` x `side`. False when GDI is out of memory; the old
+    /// Makes the bitmap `size` (width, height). False when GDI is out of memory; the old
     /// bitmap then stays, so callers skip a frame instead of touching a null buffer.
-    fn ensure(&mut self, side: i32) -> bool {
-        if side == self.side {
+    fn ensure(&mut self, size: (i32, i32)) -> bool {
+        if size == self.size {
             return true;
         }
         unsafe {
             let mut bi: BITMAPINFO = std::mem::zeroed();
             bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bi.bmiHeader.biWidth = side;
-            bi.bmiHeader.biHeight = -side; // top-down
+            bi.bmiHeader.biWidth = size.0;
+            bi.bmiHeader.biHeight = -size.1; // top-down
             bi.bmiHeader.biPlanes = 1;
             bi.bmiHeader.biBitCount = 32;
             let mut bits = null_mut();
@@ -46,18 +46,18 @@ impl Dib {
             // Select the new bitmap first: GDI must not delete one still selected.
             // The first swap hands back the DC's stock bitmap, which is not ours to delete.
             let old = SelectObject(self.mem, dib);
-            if self.side != 0 {
+            if self.size != (0, 0) {
                 DeleteObject(old);
             }
             self.bits = bits as *mut u8;
-            self.side = side;
+            self.size = size;
         }
         true
     }
 
-    /// BGRA pixels, `side * side * 4` bytes.
+    /// BGRA pixels, `width * height * 4` bytes.
     fn pixels(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.side * self.side * 4) as usize) }
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.size.0 * self.size.1 * 4) as usize) }
     }
 }
 
@@ -98,11 +98,11 @@ impl LayeredWindow {
         unsafe { SetWindowDisplayAffinity(self.hwnd, if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) };
     }
 
-    /// Shows `pm` (square, odd side) with its middle pixel on screen pixel `center`.
+    /// Shows `pm` (odd sides) with its middle pixel on screen pixel `center`.
     pub fn present(&mut self, pm: &Pixmap, center: (i32, i32)) {
-        let side = pm.width() as i32;
-        let (x, y) = (center.0 - side / 2, center.1 - side / 2);
-        if !self.dib.ensure(side) {
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let (x, y) = (center.0 - w / 2, center.1 - h / 2);
+        if !self.dib.ensure((w, h)) {
             return;
         }
         for (d, s) in self.dib.pixels().chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
@@ -110,7 +110,7 @@ impl LayeredWindow {
         }
         unsafe {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            let size = SIZE { cx: side, cy: side };
+            let size = SIZE { cx: w, cy: h };
             UpdateLayeredWindow(self.hwnd, self.dib.screen, &POINT { x, y }, &size, self.dib.mem, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
             if !self.shown {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -135,9 +135,9 @@ impl LayeredWindow {
     }
 }
 
-/// GDI screen grab of a square around a point.
-// ponytail: BitBlt waits for the next DWM frame (about one refresh), which also paces the lens loop.
-// Switch to DXGI Desktop Duplication if lens latency ever matters more than code size.
+/// GDI screen grab of a rectangle around a point: the lens fallback when Desktop
+/// Duplication is unavailable (Remote Desktop, some multi-GPU laptops).
+/// BitBlt waits for the next DWM frame (about one refresh), which also paces the lens loop.
 pub struct Capture {
     dib: Dib,
 }
@@ -147,13 +147,14 @@ impl Capture {
         Self { dib: Dib::new() }
     }
 
-    /// BGRA pixels of the `side` x `side` square centered on (`cx`, `cy`),
+    /// BGRA pixels of the `size` (width, height) rectangle centered on `center`,
     /// or `None` when GDI cannot allocate the buffer.
-    pub fn grab(&mut self, cx: i32, cy: i32, side: i32) -> Option<&[u8]> {
-        if !self.dib.ensure(side) {
+    pub fn grab(&mut self, center: (i32, i32), size: (i32, i32)) -> Option<&[u8]> {
+        if !self.dib.ensure(size) {
             return None;
         }
-        unsafe { BitBlt(self.dib.mem, 0, 0, side, side, self.dib.screen, cx - side / 2, cy - side / 2, SRCCOPY) };
+        let (w, h) = size;
+        unsafe { BitBlt(self.dib.mem, 0, 0, w, h, self.dib.screen, center.0 - w / 2, center.1 - h / 2, SRCCOPY) };
         Some(self.dib.pixels())
     }
 }

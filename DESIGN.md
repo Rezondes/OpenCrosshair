@@ -4,7 +4,7 @@ World: scope glass, illuminated reticles, rangefinder readouts. A precise tool a
 
 Character: a dark instrument panel with one phosphor-green light; calm, exact, nothing decorative.
 
-The tokens live in `src/theme.rs` under the same names; the two lens colours live in `src/render.rs`, which draws them onto the overlay. Take every colour, size, gap, radius, shadow and duration from there.
+The tokens live in `src/theme.rs` under the same names; the three lens colours live in `src/render.rs`, which draws them onto the overlay. Take every colour, size, gap, radius, shadow and duration from there.
 
 ## Color
 
@@ -23,8 +23,9 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 | `ACCENT_FG` | `#06140C` | Label on an `ACCENT` fill, 11.37:1 |
 | `DANGER` | `#FF7A82` | Danger text and icons, 7.54:1 on `BG`; hue 356 deg, 151 deg from the accent (145 deg) |
 | `DANGER_FILL` | `#C4313B` | Fill of the one destructive button, white label 5.46:1 |
-| `ZOOM_PREVIEW` (render.rs) | `#00C8FF` | On-screen outline of the zoom radius (functional, drawn over games) |
-| `INVERT_PREVIEW` (render.rs) | `#FF50C8` | On-screen outline of the inversion radius (functional) |
+| `ZOOM_PREVIEW` (render.rs) | `#00C8FF` | On-screen outline of the zoom lens (functional, drawn over games) |
+| `INVERT_PREVIEW` (render.rs) | `#FF50C8` | On-screen outline of the inversion lens (functional) |
+| `FILTER_PREVIEW` (render.rs) | `#FFC400` | On-screen outline of the filter lens (functional) |
 | `BACKDROP` | black at 59 % | Dims the window behind a modal |
 | `PREVIEW_DARK` / `PREVIEW_GRAY` / `PREVIEW_LIGHT` | `#1E2024` / `#808080` / `#E1E1DC` | Preview backdrops that stand in for game scenes, not UI colours |
 
@@ -72,7 +73,7 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 
 - Sidebar 230 px, fixed. Window minimum 860 x 560.
 - Crosshair page: editor column 340 to 420 px, the preview takes the rest (200 to 640 px, and no taller than the window allows). From about 1100 px of content width the editor splits into two columns instead of leaving empty space. The preview magnification is the largest whole step up to 4x at which the whole crosshair fits.
-- Lens page: the two cards sit side by side from 860 px of content width, stacked below that; each at most 520 px wide.
+- Lens page: two rows of two cards (zoom and inversion; filter lens and filter look) side by side from 860 px of content width, stacked below that; each at most 520 px wide.
 - Hotkeys, Share, General: content at most 760 px wide; longer lines are harder to scan.
 - Scroll areas leave a 12 px lane for the scroll bar, so it never sits on a card edge.
 

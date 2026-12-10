@@ -17,7 +17,7 @@ pub type Rgba = [u8; 4];
 pub const SHARE_PREFIX: &str = "OCH1:";
 const MAX_LEN: u32 = 200;
 const MAX_THICK: u32 = 50;
-const MAX_RADIUS: u32 = 400;
+const MAX_RADIUS: u32 = 2000;
 
 // Ranges shared by `sanitize` and the editor's sliders. They must match: an egui
 // slider clamps the value it draws, so a wider sanitize range would let merely
@@ -32,9 +32,15 @@ pub const RING_RADIUS: RangeInclusive<u32> = 1..=MAX_LEN;
 pub const RING_THICKNESS: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const OUTLINE: RangeInclusive<u32> = 1..=MAX_THICK;
 pub const IMAGE_SCALE: RangeInclusive<f32> = 0.1..=4.0;
+/// Circle radius, and half the width or height of a rectangle.
 pub const LENS_RADIUS: RangeInclusive<u32> = 10..=MAX_RADIUS;
 pub const LENS_BORDER: RangeInclusive<u32> = 0..=MAX_THICK;
 pub const ZOOM_FACTOR: RangeInclusive<f32> = 1.0..=10.0;
+pub const CONTRAST: RangeInclusive<f32> = 0.5..=3.0;
+pub const BRIGHTNESS: RangeInclusive<f32> = -0.5..=0.5;
+pub const GAMMA: RangeInclusive<f32> = 0.3..=3.0;
+pub const SATURATION: RangeInclusive<f32> = 0.0..=3.0;
+pub const SHARPNESS: RangeInclusive<f32> = 0.0..=3.0;
 
 fn clamp_to<T: PartialOrd + Copy>(v: T, r: &RangeInclusive<T>) -> T {
     if v < *r.start() {
@@ -289,12 +295,24 @@ impl From<HotkeyRepr> for Hotkey {
     }
 }
 
-/// Zoom or color inversion lens around the screen center.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum LensShape {
+    #[default]
+    Circle,
+    Rect,
+}
+
+/// Zoom, color inversion or filter lens around the screen center.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Lens {
+    pub shape: LensShape,
+    /// Size of a circle.
     pub radius: u32,
-    /// Magnification; ignored for the inversion lens.
+    /// Size of a rectangle, from the center to its edges.
+    pub half_width: u32,
+    pub half_height: u32,
+    /// Magnification; only the zoom lens uses it.
     pub factor: f32,
     pub border: u32,
     pub border_color: Rgba,
@@ -305,13 +323,66 @@ pub struct Lens {
 impl Default for Lens {
     fn default() -> Self {
         Self {
+            shape: LensShape::Circle,
             radius: 150,
+            half_width: 240,
+            half_height: 135,
             factor: 3.0,
             border: 2,
             border_color: [255, 255, 255, 200],
             mode: KeyMode::Hold,
             key: Hotkey::default(),
         }
+    }
+}
+
+/// Color adjustments of the filter lens. Applied in field order; neutral values
+/// change nothing. `auto_levels` stretches the 1st to 99th brightness percentile
+/// of the lens area to full range.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct ColorGrade {
+    pub auto_levels: bool,
+    pub contrast: f32,
+    pub brightness: f32,
+    /// Exponent on each channel: above 1 darkens the mid tones.
+    pub gamma: f32,
+    pub saturation: f32,
+    /// Unsharp mask strength; GPU path only.
+    pub sharpness: f32,
+}
+
+impl ColorGrade {
+    pub const NEUTRAL: Self = Self { auto_levels: false, contrast: 1.0, brightness: 0.0, gamma: 1.0, saturation: 1.0, sharpness: 0.0 };
+
+    /// The tested looks, as (English name, German name, grade).
+    pub fn presets() -> [(&'static str, &'static str, Self); 6] {
+        let auto = Self { auto_levels: true, ..Self::NEUTRAL };
+        let fog = Self { gamma: 0.85, saturation: 1.5, ..auto };
+        let dehaze = Self { gamma: 1.35, saturation: 1.3, ..auto };
+        [
+            ("Contrast", "Kontrast", auto),
+            ("Fog", "Nebel", fog),
+            ("Clarity", "Klarheit", Self { sharpness: 1.2, ..fog }),
+            ("Dehaze", "Dunst weg", dehaze),
+            ("Dehaze + sharpen", "Dunst weg + Schärfe", Self { sharpness: 1.2, ..dehaze }),
+            ("Brighten", "Aufhellen", Self { gamma: 0.6, brightness: 0.05, ..Self::NEUTRAL }),
+        ]
+    }
+
+    fn sanitize(&mut self) {
+        let fix = |v: f32, r: &RangeInclusive<f32>, d: f32| if v.is_finite() { clamp_to(v, r) } else { d };
+        self.contrast = fix(self.contrast, &CONTRAST, 1.0);
+        self.brightness = fix(self.brightness, &BRIGHTNESS, 0.0);
+        self.gamma = fix(self.gamma, &GAMMA, 1.0);
+        self.saturation = fix(self.saturation, &SATURATION, 1.0);
+        self.sharpness = fix(self.sharpness, &SHARPNESS, 0.0);
+    }
+}
+
+impl Default for ColorGrade {
+    fn default() -> Self {
+        Self::presets()[3].2
     }
 }
 
@@ -327,10 +398,11 @@ pub enum Bind {
     OpenSettings,
     Zoom,
     Invert,
+    Filter,
 }
 
 impl Bind {
-    pub const ALL: [Bind; 6] = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::Zoom, Bind::Invert];
+    pub const ALL: [Bind; 7] = [Bind::ToggleCrosshair, Bind::NextProfile, Bind::PrevProfile, Bind::OpenSettings, Bind::Zoom, Bind::Invert, Bind::Filter];
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -368,6 +440,8 @@ pub struct Config {
     pub active: usize,
     pub zoom: Lens,
     pub invert: Lens,
+    pub filter: Lens,
+    pub grade: ColorGrade,
     pub hotkeys: Hotkeys,
     /// Hide the crosshair from OBS, screenshots and other capture.
     pub hide_from_capture: bool,
@@ -385,6 +459,8 @@ impl Default for Config {
             active: 0,
             zoom: Lens { key: Hotkey::new(0x06), ..Lens::default() }, // Mouse 5
             invert: Lens { radius: 100, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            filter: Lens { shape: LensShape::Rect, factor: 1.0, border: 0, mode: KeyMode::Toggle, ..Lens::default() },
+            grade: ColorGrade::default(),
             hotkeys: Hotkeys::default(),
             hide_from_capture: false,
             only_in_games: false,
@@ -477,8 +553,18 @@ fn truncate_chars(s: &mut String, max: usize) {
 }
 
 impl Lens {
+    /// Half width and half height of the shape.
+    pub fn half(&self) -> (u32, u32) {
+        match self.shape {
+            LensShape::Circle => (self.radius, self.radius),
+            LensShape::Rect => (self.half_width, self.half_height),
+        }
+    }
+
     fn sanitize(&mut self) {
         self.radius = clamp_to(self.radius, &LENS_RADIUS);
+        self.half_width = clamp_to(self.half_width, &LENS_RADIUS);
+        self.half_height = clamp_to(self.half_height, &LENS_RADIUS);
         self.factor = if self.factor.is_finite() { clamp_to(self.factor, &ZOOM_FACTOR) } else { 2.0 };
         self.border = clamp_to(self.border, &LENS_BORDER);
     }
@@ -494,6 +580,8 @@ impl Config {
         self.active = self.active.min(self.profiles.len() - 1);
         self.zoom.sanitize();
         self.invert.sanitize();
+        self.filter.sanitize();
+        self.grade.sanitize();
         for b in Bind::ALL {
             clamp_key(self.hotkey_mut(b));
         }
@@ -510,6 +598,7 @@ impl Config {
             Bind::OpenSettings => &mut h.open_settings,
             Bind::Zoom => &mut self.zoom.key,
             Bind::Invert => &mut self.invert.key,
+            Bind::Filter => &mut self.filter.key,
         }
     }
 
@@ -517,7 +606,7 @@ impl Config {
     /// no clone). `every_binding_has_its_own_slot` checks it against `hotkey_mut`.
     pub fn hotkeys(&self) -> [Hotkey; Bind::ALL.len()] {
         let h = &self.hotkeys;
-        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key]
+        [h.toggle_crosshair, h.next_profile, h.prev_profile, h.open_settings, self.zoom.key, self.invert.key, self.filter.key]
     }
 
     /// Appends `c` and makes it the active profile.
@@ -719,7 +808,8 @@ mod tests {
         assert_eq!(c, before);
         assert!(ROTATION.contains(&c.rotation));
 
-        let mut lens = Lens { radius: *LENS_RADIUS.end(), border: *LENS_BORDER.end(), ..Lens::default() };
+        let end = *LENS_RADIUS.end();
+        let mut lens = Lens { radius: end, half_width: end, half_height: end, border: *LENS_BORDER.end(), ..Lens::default() };
         let before = lens;
         lens.sanitize();
         assert_eq!(lens, before);
@@ -754,6 +844,7 @@ mod tests {
         assert_eq!(keys, (0x41..0x41 + Bind::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(cfg.zoom.key.key, 0x41 + 4);
         assert_eq!(cfg.invert.key.key, 0x41 + 5);
+        assert_eq!(cfg.filter.key.key, 0x41 + 6);
     }
 
     #[test]
@@ -761,6 +852,24 @@ mod tests {
         let cfg: Config = serde_json::from_str(r#"{"hotkeys":{"toggle_crosshair":119},"zoom":{"key":{"key":6,"shift":true}}}"#).unwrap();
         assert_eq!(cfg.hotkeys.toggle_crosshair, Hotkey::new(0x77));
         assert_eq!(cfg.zoom.key, Hotkey { key: 6, shift: true, ..Hotkey::default() });
+    }
+
+    #[test]
+    fn grade_presets_survive_sanitize() {
+        for (name, _, mut g) in ColorGrade::presets() {
+            let before = g;
+            g.sanitize();
+            assert_eq!(g, before, "{name}");
+        }
+    }
+
+    #[test]
+    fn configs_without_shapes_or_filter_still_load() {
+        let mut cfg: Config = serde_json::from_str(r#"{"zoom":{"radius":200,"factor":2.0}}"#).unwrap();
+        cfg.sanitize();
+        assert_eq!((cfg.zoom.shape, cfg.zoom.radius, cfg.zoom.factor), (LensShape::Circle, 200, 2.0));
+        assert_eq!(cfg.filter, Config::default().filter);
+        assert_eq!(cfg.grade, ColorGrade::default());
     }
 
     #[test]

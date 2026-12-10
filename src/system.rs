@@ -58,17 +58,18 @@ pub fn monitors() -> Vec<Monitor> {
     list
 }
 
-/// Center of the named monitor, or of the primary one if it is gone.
 /// The monitor the overlay uses for a saved name: that one if it is plugged in,
 /// otherwise the primary. The settings list marks the same one as selected.
 pub fn resolve_monitor<'a>(list: &'a [Monitor], name: &str) -> Option<&'a Monitor> {
     list.iter().find(|m| m.name == name).or_else(|| list.iter().find(|m| m.primary))
 }
 
-pub fn monitor_center(name: &str) -> (i32, i32) {
-    resolve_monitor(&monitors(), name)
-        .map(Monitor::center)
-        .unwrap_or_else(|| unsafe { (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2) })
+/// Center and size of the named monitor, or of the primary one if it is gone.
+pub fn monitor_bounds(name: &str) -> ((i32, i32), (i32, i32)) {
+    resolve_monitor(&monitors(), name).map(|m| (m.center(), m.size())).unwrap_or_else(|| unsafe {
+        let size = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        ((size.0 / 2, size.1 / 2), size)
+    })
 }
 
 /// File name of the program owning the foreground window, lowercase (`cs2.exe`).

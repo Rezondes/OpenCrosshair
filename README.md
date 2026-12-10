@@ -10,9 +10,13 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
-- Zoom lens around the screen center (hold or toggle, 1x to 10x); the crosshair is magnified with it, like a scope
-- Color inversion lens (hold or toggle); combined with zoom, the screen is inverted first and then zoomed, so the inverted area is magnified too
-- While the "Zoom & Invert" tab is open, both lens radii are outlined on the screen
+- Three lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
+  - Zoom (1x to 10x); the crosshair is magnified with it, like a scope
+  - Color inversion
+  - Visibility filter: presets (Contrast, Fog, Clarity, Dehaze, Dehaze + sharpen, Brighten) plus auto contrast, contrast, brightness, mid tones, saturation and sharpness
+- The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two
+- The lenses run on the GPU (Desktop Duplication, a Direct3D 11 shader, DirectComposition); where that is unavailable they fall back to the CPU
+- While the "Lenses" tab is open, every lens shape is outlined on the screen
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)
 - Start with Windows (starts hidden in the tray)
@@ -47,6 +51,7 @@ Default hotkeys:
 | Open settings | F9 |
 | Zoom (hold) | Mouse 5 |
 | Color inversion (toggle) | unbound |
+| Visibility filter (toggle) | unbound |
 
 Hotkeys are read by polling, so the program in front still receives the key. They also work in the settings window, except while typing in one of its text fields. A key without modifiers fires regardless of held modifiers, so a plain zoom key works while sprinting with Shift.
 
@@ -59,10 +64,10 @@ Share codes contain the crosshair including its image, but never the game bindin
 - Works in windowed and borderless fullscreen. Exclusive fullscreen draws over every other window, the overlay included.
 - Hotkeys may not be seen while a program running as administrator has focus. Run OpenCrosshair as administrator too if that happens.
 - A game whose anti-cheat protects its process may not be recognized for game profiles.
-- The zoom and inversion lenses are excluded from screen capture (they would otherwise capture themselves). They never show up in OBS or screenshots. While a lens is on, the crosshair is hidden from capture as well.
-- The lenses capture the screen with GDI, which runs at the monitor refresh rate and costs roughly 15 % of one CPU core while a lens is on.
+- The lenses are excluded from screen capture (they would otherwise capture themselves). They never show up in OBS or screenshots. While a lens is on, the crosshair is hidden from capture as well.
+- The lenses normally run on the GPU at up to the monitor refresh rate, at any size. They redraw only when the screen changes; during a game that is every frame, which costs roughly 10 to 20 % of one CPU core (mostly the graphics driver), whatever the lens size. Without Desktop Duplication (Remote Desktop, a rotated monitor, some laptops with two GPUs) they fall back to GDI capture and CPU rendering: about 15 % of one CPU core for a mid-sized lens, while a lens filling a 1440p monitor takes about 50 ms per frame (20 fps). The filter's sharpness has no effect there.
 - Started with `--minimized`, the settings window shows for a single frame before it hides.
-- Some games and anti-cheat systems forbid overlays or zoom tools. Check the rules of the game before using them.
+- Some games and anti-cheat systems forbid overlays, zoom tools or visibility filters (like ReShade filters). Check the rules of the game and league before using them.
 
 ## Layout
 
@@ -70,10 +75,11 @@ Share codes contain the crosshair including its image, but never the game bindin
 |---|---|
 | `src/main.rs` | Startup, single instance, settings window launch |
 | `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
-| `src/render.rs` | Crosshair, image and lens rendering (tiny-skia) |
+| `src/render.rs` | Crosshair, image and CPU lens rendering (tiny-skia), lens shapes and sizes |
 | `src/state.rs` | State shared by overlay, settings window and tray (config, runtime flags) |
 | `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, autosave |
-| `src/overlay/win.rs` | Win32 and GDI plumbing: layered windows, bitmaps, screen capture |
+| `src/overlay/win.rs` | Win32 and GDI plumbing: layered windows, bitmaps, CPU-path screen capture |
+| `src/overlay/gpu.rs` | GPU lens path: Desktop Duplication, lens shader, DirectComposition window |
 | `src/tray.rs` | Tray icon and its menu |
 | `src/system.rs` | Monitors, foreground program, autostart, window focus, UTF-16 strings |
 | `src/input.rs` | Key polling, combo capture, key names |
@@ -83,7 +89,7 @@ Share codes contain the crosshair including its image, but never the game bindin
 | `src/gui/chrome.rs` | Own title bar, resize edges, tab bar, toast |
 | `src/gui/profiles.rs` | Profile sidebar, templates, delete confirmation |
 | `src/gui/crosshair.rs` | Crosshair editor and preview |
-| `src/gui/pages.rs` | Zoom & invert, hotkeys, share and general pages |
+| `src/gui/pages.rs` | Lens (zoom, invert, filter), hotkeys, share and general pages |
 | `src/theme.rs` | Design tokens, fonts, egui style, icon buttons and cards |
 | `DESIGN.md` | Design system: colours, type, spacing, shape, states, motion |
 | `build.rs` | Embeds icon and version info into the exe |

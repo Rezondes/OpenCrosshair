@@ -15,11 +15,12 @@ pub struct State {
     pub visible: bool,
     pub zoom_on: bool,
     pub invert_on: bool,
+    pub filter_on: bool,
     /// The settings window is waiting for a key to bind.
     pub binding: bool,
     /// A text field in the settings window has keyboard focus.
     pub typing: bool,
-    /// The settings window shows the lens tab: outline both lens radii on screen.
+    /// The settings window shows the lens tab: outline every lens on screen.
     pub lens_preview: bool,
 }
 
@@ -72,7 +73,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, binding: false, typing: false, lens_preview: false };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, zoom_on: false, invert_on: false, filter_on: false, binding: false, typing: false, lens_preview: false };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), saving: Mutex::new(()) }
     }
 

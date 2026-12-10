@@ -1,0 +1,639 @@
+//! The GPU lens path: Desktop Duplication hands the monitor over as a Direct3D 11
+//! texture, one pixel shader applies filter, inversion and zoom (the twin of
+//! `render::lenses`), and DirectComposition shows the result in a click-through
+//! window that is excluded from capture, so the lens never captures itself.
+//!
+//! Anything unusual (Remote Desktop, a rotated monitor, a mode change, the lock
+//! screen) surfaces as an error; the overlay then falls back to the CPU path.
+
+use crate::render::{Pipeline, Sizes};
+use crate::system::wide;
+use tiny_skia::Pixmap;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+const HLSL: &str = r#"
+Texture2D<float4> screen : register(t0);
+Texture2D<float4> cross : register(t1);
+cbuffer P : register(b0) {
+    float2 outHalf; float2 srcCenter;
+    float2 srcSize; float2 crossSize;
+    float factor; float crossExt; float levelsLo; float levelsHi;
+    float contrast; float brightness; float gamma; float saturation;
+    float sharpness; float3 pad;
+    float4 lens[3];   // zoom, invert, filter: shape (0 off, 1 circle, 2 rect), half width, half height, border
+    float4 border[3]; // premultiplied border colors
+};
+static const float3 LUMA = float3(0.299, 0.587, 0.114);
+// The CPU twin adds the same nudge, so a quotient a hair below .5 rounds alike.
+static const float NUDGE = 1e-3;
+
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+// render::outside: distance outside the shape edge, half a pixel beyond the last pixel.
+float outside(float4 l, float2 d, float scale) {
+    float2 h = (l.yz + 0.5) * scale;
+    if (l.x < 1.5) return length(d) - h.x;
+    float2 q = abs(d) - h;
+    return max(q.x, q.y);
+}
+bool inside(float4 l, float2 d) { return l.x > 0.5 && outside(l, d, 1) <= 0; }
+float2 zoomed(float2 d) { return sign(d) * floor(abs(d) / factor + 0.5 + NUDGE); }
+float3 load(float2 s) { return screen.Load(int3(clamp(srcCenter + s, 0, srcSize - 1), 0)).rgb; }
+float3 grade(float3 c) {
+    c = saturate((c - levelsLo) / (levelsHi - levelsLo));
+    c = pow(saturate((c - 0.5) * contrast + 0.5 + brightness), gamma);
+    float l = dot(c, LUMA);
+    return saturate(l + (c - l) * saturation);
+}
+float3 sharpen(float3 c, float2 s) {
+    float3 blur = 0;
+    [unroll] for (int y = -1; y <= 1; y++)
+        [unroll] for (int x = -1; x <= 1; x++)
+            blur += load(s + float2(x, y) * 2);
+    return saturate(c + (c - blur / 9) * sharpness);
+}
+float4 over(float4 dst, float4 src) { return src + dst * (1 - src.a); }
+
+float4 ps(float4 pos : SV_Position) : SV_Target {
+    float2 d = floor(pos.xy) - outHalf;
+    bool inZoom = inside(lens[0], d);
+    float2 s = inZoom ? zoomed(d) : d;
+    bool inInvert = inside(lens[1], s);
+    bool inFilter = inside(lens[2], s);
+    float4 px = 0;
+    if (inZoom || inInvert || inFilter) {
+        float3 c = load(s);
+        if (inFilter) {
+            if (sharpness > 0) c = sharpen(c, s);
+            c = grade(c);
+        }
+        if (inInvert) c = 1 - c;
+        px = float4(c, 1);
+        if (inZoom && crossSize.x > 0) {
+            float2 u = floor(d / factor + crossExt + 0.5 + NUDGE);
+            if (all(u >= 0) && all(u < crossSize)) px = over(px, cross.Load(int3(u, 0)));
+        }
+    }
+    float scale = inZoom ? factor : 1;
+    [unroll] for (int i = 0; i < 3; i++) {
+        if (lens[i].x > 0.5 && lens[i].w > 0) {
+            float e = outside(lens[i], d, i == 0 ? 1 : scale) + 0.5;
+            float cov = saturate(e) - saturate(e - lens[i].w);
+            px = over(px, border[i] * cov);
+        }
+    }
+    return px;
+}
+
+// Auto levels: a LUMA_SIDE square grid of screen samples over the filter lens.
+float4 luma_ps(float4 pos : SV_Position) : SV_Target {
+    float2 t = (floor(pos.xy) + 0.5) / 64 * 2 - 1;
+    float2 s = sign(t) * floor(abs(t * lens[2].yz) + 0.5);
+    return dot(load(s), LUMA).xxxx;
+}
+"#;
+
+/// Side of the auto-levels sample grid; must match `luma_ps`.
+const LUMA_SIDE: u32 = 64;
+
+/// Shader constants; the layout matches the HLSL `cbuffer P`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Constants {
+    out_half: [f32; 2],
+    src_center: [f32; 2],
+    src_size: [f32; 2],
+    cross_size: [f32; 2],
+    factor: f32,
+    cross_ext: f32,
+    levels_lo: f32,
+    levels_hi: f32,
+    contrast: f32,
+    brightness: f32,
+    gamma: f32,
+    saturation: f32,
+    sharpness: f32,
+    pad: [f32; 3],
+    lens: [[f32; 4]; 3],
+    border: [[f32; 4]; 3],
+}
+
+impl Constants {
+    fn new(p: &Pipeline, out: (i32, i32), src_center: (i32, i32), src_size: (i32, i32), cross: Option<u32>) -> Self {
+        let g = &p.grade;
+        let (lo, hi) = if g.auto_levels { p.levels } else { (0.0, 1.0) };
+        let mut c = Constants {
+            out_half: [(out.0 / 2) as f32, (out.1 / 2) as f32],
+            src_center: [src_center.0 as f32, src_center.1 as f32],
+            src_size: [src_size.0 as f32, src_size.1 as f32],
+            cross_size: cross.map_or([0.0; 2], |s| [s as f32; 2]),
+            factor: p.factor(),
+            cross_ext: cross.map_or(0.0, |s| (s / 2) as f32),
+            levels_lo: lo,
+            levels_hi: hi,
+            contrast: g.contrast,
+            brightness: g.brightness,
+            gamma: g.gamma,
+            saturation: g.saturation,
+            sharpness: g.sharpness,
+            ..Default::default()
+        };
+        for (i, lens) in [p.zoom, p.invert, p.filter].into_iter().enumerate() {
+            if let Some(l) = lens {
+                let (w, h) = l.half();
+                let shape = match l.shape {
+                    crate::config::LensShape::Circle => 1.0,
+                    crate::config::LensShape::Rect => 2.0,
+                };
+                c.lens[i] = [shape, w as f32, h as f32, l.border as f32];
+                let [r, g, b, a] = l.border_color.map(|v| v as f32 / 255.0);
+                c.border[i] = [r * a, g * a, b * a, a];
+            }
+        }
+        c
+    }
+}
+
+fn compile(entry: &str, target: &str) -> Result<Vec<u8>> {
+    unsafe {
+        let mut code = None;
+        let mut errors = None;
+        let entry = std::ffi::CString::new(entry).unwrap();
+        let target = std::ffi::CString::new(target).unwrap();
+        let r = D3DCompile(HLSL.as_ptr() as _, HLSL.len(), PCSTR::null(), None, None, PCSTR(entry.as_ptr() as _), PCSTR(target.as_ptr() as _), 0, 0, &mut code, Some(&mut errors));
+        let bytes = |b: &ID3DBlob| std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec();
+        if let Err(e) = r {
+            let msg = errors.as_ref().map(|b| String::from_utf8_lossy(&bytes(b)).into_owned()).unwrap_or_default();
+            return Err(Error::new(e.code(), msg));
+        }
+        Ok(bytes(&code.unwrap()))
+    }
+}
+
+fn texture(dev: &ID3D11Device, desc: &D3D11_TEXTURE2D_DESC, data: Option<(&[u8], u32)>) -> Result<ID3D11Texture2D> {
+    let init = data.map(|(d, pitch)| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as _, SysMemPitch: pitch, SysMemSlicePitch: 0 });
+    let mut t = None;
+    unsafe { dev.CreateTexture2D(desc, init.as_ref().map(|i| i as *const _), Some(&mut t))? };
+    Ok(t.unwrap())
+}
+
+fn shader_view(dev: &ID3D11Device, t: &ID3D11Texture2D) -> Result<ID3D11ShaderResourceView> {
+    let mut v = None;
+    unsafe { dev.CreateShaderResourceView(t, None, Some(&mut v))? };
+    Ok(v.unwrap())
+}
+
+fn target_view(dev: &ID3D11Device, t: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView> {
+    let mut v = None;
+    unsafe { dev.CreateRenderTargetView(t, None, Some(&mut v))? };
+    Ok(v.unwrap())
+}
+
+fn desc_2d(size: (u32, u32), format: DXGI_FORMAT, bind: D3D11_BIND_FLAG) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC {
+        Width: size.0,
+        Height: size.1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: bind.0 as u32,
+        ..Default::default()
+    }
+}
+
+fn staging(desc: D3D11_TEXTURE2D_DESC) -> D3D11_TEXTURE2D_DESC {
+    D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..desc }
+}
+
+/// Device, shaders and the crosshair texture; draws into any render target.
+struct Renderer {
+    dev: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    luma_ps: ID3D11PixelShader,
+    cb: ID3D11Buffer,
+    cross: Option<(ID3D11ShaderResourceView, u32)>,
+    /// Bumped on every crosshair upload.
+    cross_rev: u64,
+    luma: ID3D11RenderTargetView,
+    luma_tex: ID3D11Texture2D,
+    /// Auto-levels readback. DXGI lets the GPU run up to three frames behind, so the
+    /// ring is one deeper and the CPU never waits for it.
+    luma_staging: [ID3D11Texture2D; 4],
+    frame: usize,
+}
+
+impl Renderer {
+    fn new(adapter: Option<&IDXGIAdapter1>) -> Result<Self> {
+        unsafe {
+            let (mut dev, mut ctx) = (None, None);
+            let driver = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_WARP };
+            let adapter: Option<IDXGIAdapter> = adapter.map(|a| a.cast()).transpose()?;
+            D3D11CreateDevice(adapter.as_ref(), driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
+            let (dev, ctx): (ID3D11Device, ID3D11DeviceContext) = (dev.unwrap(), ctx.unwrap());
+            let (mut vs, mut ps, mut luma_ps) = (None, None, None);
+            dev.CreateVertexShader(&compile("vs", "vs_4_0")?, None, Some(&mut vs))?;
+            dev.CreatePixelShader(&compile("ps", "ps_4_0")?, None, Some(&mut ps))?;
+            dev.CreatePixelShader(&compile("luma_ps", "ps_4_0")?, None, Some(&mut luma_ps))?;
+            let cb_desc = D3D11_BUFFER_DESC { ByteWidth: size_of::<Constants>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            let mut cb = None;
+            dev.CreateBuffer(&cb_desc, None, Some(&mut cb))?;
+            let luma_desc = desc_2d((LUMA_SIDE, LUMA_SIDE), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+            let luma_tex = texture(&dev, &luma_desc, None)?;
+            let luma = target_view(&dev, &luma_tex)?;
+            let luma_staging = [(); 4].map(|_| texture(&dev, &staging(luma_desc), None));
+            let [a, b, c, d] = luma_staging;
+            let luma_staging = [a?, b?, c?, d?];
+            Ok(Self { vs: vs.unwrap(), ps: ps.unwrap(), luma_ps: luma_ps.unwrap(), cb: cb.unwrap(), cross: None, cross_rev: 0, luma, luma_tex, luma_staging, frame: 0, dev, ctx })
+        }
+    }
+
+    /// Uploads the crosshair (premultiplied RGBA, square, odd side) for the zoom lens.
+    fn set_crosshair(&mut self, pm: &Pixmap) -> Result<()> {
+        let desc = desc_2d((pm.width(), pm.height()), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+        let t = texture(&self.dev, &desc, Some((pm.data(), pm.width() * 4)))?;
+        self.cross = Some((shader_view(&self.dev, &t)?, pm.width()));
+        self.cross_rev += 1;
+        Ok(())
+    }
+
+    fn constants(&self, p: &Pipeline, out: (i32, i32), src_center: (i32, i32), src_size: (i32, i32), with_cross: bool) -> Constants {
+        Constants::new(p, out, src_center, src_size, self.cross.as_ref().filter(|_| with_cross).map(|c| c.1))
+    }
+
+    fn bind(&self, c: &Constants, screen: &ID3D11ShaderResourceView, target: &ID3D11RenderTargetView, size: (u32, u32), ps: &ID3D11PixelShader) {
+        unsafe {
+            let ctx = &self.ctx;
+            ctx.UpdateSubresource(&self.cb, 0, None, c as *const _ as _, 0, 0);
+            ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(ps, None);
+            ctx.PSSetShaderResources(0, Some(&[Some(screen.clone()), self.cross.as_ref().map(|c| c.0.clone())]));
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+            ctx.Draw(3, 0);
+        }
+    }
+
+    fn draw(&self, c: &Constants, screen: &ID3D11ShaderResourceView, target: &ID3D11RenderTargetView, size: (u32, u32)) {
+        self.bind(c, screen, target, size, &self.ps);
+    }
+
+    /// Queues this frame's auto-levels samples and returns the oldest queued ones,
+    /// if the GPU has them ready.
+    fn luma_samples(&mut self, c: &Constants, screen: &ID3D11ShaderResourceView) -> Option<Vec<u8>> {
+        self.bind(c, screen, &self.luma, (LUMA_SIDE, LUMA_SIDE), &self.luma_ps);
+        self.frame += 1;
+        let n = self.luma_staging.len();
+        let (now, last) = (&self.luma_staging[self.frame % n], &self.luma_staging[(self.frame + 1) % n]);
+        unsafe {
+            self.ctx.CopyResource(now, &self.luma_tex);
+            if self.frame < n {
+                return None;
+            }
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(last, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)).ok()?;
+            let rows = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * LUMA_SIDE) as usize);
+            let out = rows.chunks(m.RowPitch as usize).flat_map(|r| r[..(LUMA_SIDE * 4) as usize].iter().step_by(4).copied()).collect();
+            self.ctx.Unmap(last, 0);
+            Some(out)
+        }
+    }
+}
+
+/// Longest wait for a screen change per frame: hotkeys are polled between frames.
+const WAIT_MS: u32 = 8;
+
+unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+/// The click-through, capture-excluded window the lens shows in.
+struct Window {
+    hwnd: HWND,
+    swap: IDXGISwapChain1,
+    target: Option<ID3D11RenderTargetView>,
+    size: (u32, u32),
+    /// Top-left on screen, to move the window only when it changes.
+    pos: Option<(i32, i32)>,
+    shown: bool,
+    _composition: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+}
+
+impl Window {
+    fn new(dev: &ID3D11Device, factory: &IDXGIFactory2) -> Result<Self> {
+        unsafe {
+            let class = wide("OpenCrosshairGpuLens");
+            let hinst = GetModuleHandleW(None)?;
+            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() };
+            RegisterClassW(&wc); // fails harmlessly after the first time
+            let title = wide("OpenCrosshair lens");
+            // No redirection bitmap: DirectComposition supplies every pixel, transparent ones included.
+            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+            let hwnd = CreateWindowExW(ex, PCWSTR(class.as_ptr()), PCWSTR(title.as_ptr()), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst.into()), None)?;
+            let window = Self::compose(dev, factory, hwnd);
+            if window.is_err() {
+                let _ = DestroyWindow(hwnd);
+            }
+            window
+        }
+    }
+
+    fn compose(dev: &ID3D11Device, factory: &IDXGIFactory2, hwnd: HWND) -> Result<Self> {
+        unsafe {
+            // Layered + transparent makes it click-through; alpha 255 leaves the pixels alone.
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: 1,
+                Height: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap = factory.CreateSwapChainForComposition(dev, &desc, None)?;
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dev.cast::<IDXGIDevice>()?)?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            dcomp.Commit()?;
+            Ok(Self { hwnd, swap, target: None, size: (1, 1), pos: None, shown: false, _composition: (dcomp, target, visual) })
+        }
+    }
+
+    /// Sizes the window to `size` with its middle pixel on `center`; returns the render target.
+    fn place(&mut self, dev: &ID3D11Device, center: (i32, i32), size: (u32, u32)) -> Result<ID3D11RenderTargetView> {
+        unsafe {
+            let resized = size != self.size || self.target.is_none();
+            if resized {
+                self.target = None; // the buffers cannot resize while a view holds them
+                self.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                self.size = size;
+                self.target = Some(target_view(dev, &self.swap.GetBuffer(0)?)?);
+            }
+            let (w, h) = (size.0 as i32, size.1 as i32);
+            let pos = (center.0 - w / 2, center.1 - h / 2);
+            if self.pos != Some(pos) || resized {
+                SetWindowPos(self.hwnd, None, pos.0, pos.1, w, h, SWP_NOACTIVATE | SWP_NOZORDER)?;
+                self.pos = Some(pos);
+            }
+        }
+        Ok(self.target.clone().unwrap())
+    }
+
+    fn show(&mut self) -> bool {
+        let first = !self.shown;
+        if first {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            self.shown = true;
+        }
+        first
+    }
+
+    fn hide(&mut self) {
+        if self.shown {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.shown = false;
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// One monitor captured by Desktop Duplication and drawn through the lens window.
+pub struct GpuLens {
+    renderer: Renderer,
+    dup: IDXGIOutputDuplication,
+    /// Last captured desktop image; Desktop Duplication only reports changes.
+    desktop: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, (i32, i32))>,
+    /// Top-left of the monitor on the virtual desktop.
+    origin: (i32, i32),
+    window: Window,
+    /// What the window shows now, to skip redrawing an unchanged lens.
+    drawn: Option<(Constants, (i32, i32), u64)>,
+}
+
+impl GpuLens {
+    /// Sets up capture of the monitor that holds `center`, on the GPU driving it.
+    pub fn new(center: (i32, i32)) -> Result<Self> {
+        unsafe {
+            let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
+            for a in 0.. {
+                let Ok(adapter) = factory.EnumAdapters1(a) else { break };
+                for o in 0.. {
+                    let Ok(output) = adapter.EnumOutputs(o) else { break };
+                    let r = output.GetDesc()?.DesktopCoordinates;
+                    if !(r.left..r.right).contains(&center.0) || !(r.top..r.bottom).contains(&center.1) {
+                        continue;
+                    }
+                    let renderer = Renderer::new(Some(&adapter))?;
+                    let dup = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&renderer.dev)?;
+                    // ponytail: rotated monitors take the CPU path; map the texture per rotation if anyone needs it.
+                    if dup.GetDesc().Rotation != DXGI_MODE_ROTATION_IDENTITY {
+                        return Err(Error::new(E_NOTIMPL, "rotated monitor"));
+                    }
+                    let window = Window::new(&renderer.dev, &factory)?;
+                    return Ok(Self { renderer, dup, desktop: None, origin: (r.left, r.top), window, drawn: None });
+                }
+            }
+            Err(Error::new(E_FAIL, "no output holds the screen center"))
+        }
+    }
+
+    pub fn set_crosshair(&mut self, pm: &Pixmap) -> Result<()> {
+        self.renderer.set_crosshair(pm)
+    }
+
+    /// Waits up to `timeout_ms` for the screen to change and copies the new image.
+    /// Returns whether there was one.
+    fn update_desktop(&mut self, timeout_ms: u32) -> Result<bool> {
+        unsafe {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res = None;
+            match self.dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
+                Err(e) => return Err(e),
+            }
+            let frame: Result<ID3D11Texture2D> = res.unwrap().cast();
+            let copied = frame.and_then(|frame| {
+                if self.desktop.is_none() {
+                    let mut d = D3D11_TEXTURE2D_DESC::default();
+                    frame.GetDesc(&mut d);
+                    let desc = desc_2d((d.Width, d.Height), d.Format, D3D11_BIND_SHADER_RESOURCE);
+                    let t = texture(&self.renderer.dev, &desc, None)?;
+                    let v = shader_view(&self.renderer.dev, &t)?;
+                    self.desktop = Some((t, v, (d.Width as i32, d.Height as i32)));
+                }
+                self.renderer.ctx.CopyResource(&self.desktop.as_ref().unwrap().0, &frame);
+                Ok(())
+            });
+            self.dup.ReleaseFrame()?;
+            copied.map(|()| true)
+        }
+    }
+
+    /// Draws one frame with the middle pixel on `center`. Waits for the screen to
+    /// change first (at most `WAIT_MS`), which paces the overlay loop to the refresh
+    /// rate without spinning; with nothing new on screen and nothing changed in the
+    /// lenses it draws nothing. Returns the auto-levels samples the GPU has ready, if any.
+    pub fn frame(&mut self, center: (i32, i32), p: &Pipeline, sizes: Sizes, with_cross: bool) -> Result<Option<Vec<u8>>> {
+        let fresh = self.update_desktop(WAIT_MS)?;
+        let Some((_, screen, src_size)) = self.desktop.clone() else { return Ok(None) };
+        let size = (sizes.out.0 as u32, sizes.out.1 as u32);
+        let src_center = (center.0 - self.origin.0, center.1 - self.origin.1);
+        let c = self.renderer.constants(p, sizes.out, src_center, src_size, with_cross);
+        let same = self.drawn == Some((c, center, self.renderer.cross_rev));
+        if !fresh && same && self.window.shown {
+            return Ok(None);
+        }
+        let target = self.window.place(&self.renderer.dev, center, size)?;
+        self.renderer.draw(&c, &screen, &target, size);
+        let samples = if p.filter.is_some() && p.grade.auto_levels { self.renderer.luma_samples(&c, &screen) } else { None };
+        unsafe { self.window.swap.Present(0, DXGI_PRESENT(0)).ok()? };
+        self.drawn = Some((c, center, self.renderer.cross_rev));
+        Ok(samples)
+    }
+
+    /// Shows the window; true the first time, so the caller can put the crosshair back on top.
+    pub fn show(&mut self) -> bool {
+        self.window.show()
+    }
+
+    pub fn hide(&mut self) {
+        self.window.hide();
+    }
+
+    pub fn raise(&self) {
+        unsafe {
+            let _ = SetWindowPos(self.window.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ColorGrade, Config, Crosshair, Lens, LensShape};
+    use crate::render;
+
+    /// Renders `p` on WARP over `cap` (BGRA) and reads the result back as RGBA.
+    fn gpu_lenses(cap: &[u8], cap_size: (i32, i32), p: &Pipeline, sizes: Sizes, cross: Option<&Pixmap>) -> Vec<u8> {
+        let mut r = Renderer::new(None).expect("WARP device");
+        if let Some(c) = cross {
+            r.set_crosshair(c).unwrap();
+        }
+        let (cw, ch) = (cap_size.0 as u32, cap_size.1 as u32);
+        let src = texture(&r.dev, &desc_2d((cw, ch), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE), Some((cap, cw * 4))).unwrap();
+        let src_view = shader_view(&r.dev, &src).unwrap();
+        let (w, h) = (sizes.out.0 as u32, sizes.out.1 as u32);
+        let out_desc = desc_2d((w, h), DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+        let out = texture(&r.dev, &out_desc, None).unwrap();
+        let c = r.constants(p, sizes.out, (cap_size.0 / 2, cap_size.1 / 2), cap_size, cross.is_some());
+        r.draw(&c, &src_view, &target_view(&r.dev, &out).unwrap(), (w, h));
+        let read = texture(&r.dev, &staging(out_desc), None).unwrap();
+        unsafe {
+            r.ctx.CopyResource(&read, &out);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            r.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            let rows = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * h) as usize);
+            let px = rows.chunks(m.RowPitch as usize).flat_map(|row| row[..(w * 4) as usize].to_vec()).collect();
+            r.ctx.Unmap(&read, 0);
+            px
+        }
+    }
+
+    #[test]
+    fn sharpening_leaves_a_flat_area_alone_and_lifts_an_edge() {
+        let filter = Lens { radius: 30, border: 0, ..Lens::default() };
+        let grade = ColorGrade { sharpness: 1.2, ..ColorGrade::NEUTRAL };
+        let p = Pipeline { zoom: None, invert: None, filter: Some(&filter), grade, levels: (0.0, 1.0) };
+        let sizes = p.sizes((1280, 720));
+        let (cw, ch) = sizes.cap;
+        // Left half dark gray, right half light gray.
+        let cap: Vec<u8> = (0..cw * ch).flat_map(|i| if i % cw <= cw / 2 { [60u8, 60, 60, 255] } else { [180, 180, 180, 255] }).collect();
+        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, None);
+        let at = |x: i32| gpu[(((ch / 2) * sizes.out.0 + sizes.out.0 / 2 + x) * 4) as usize];
+        assert_eq!(at(-10), 60, "flat area unchanged");
+        assert!(at(1) > 180, "bright side of the edge gets brighter: {}", at(1));
+        assert!(at(0) < 60, "dark side of the edge gets darker: {}", at(0));
+    }
+
+    /// Runs the real path on this machine's desktop without ever showing the window.
+    #[test]
+    #[ignore = "needs a desktop with Desktop Duplication"]
+    fn desktop_duplication_runs_hidden() {
+        let (center, _) = crate::system::monitor_bounds("");
+        let t = std::time::Instant::now();
+        let mut lens = GpuLens::new(center).expect("GPU lens");
+        println!("GpuLens::new took {:?}", t.elapsed());
+        lens.set_crosshair(&render::crosshair(&Crosshair::default())).unwrap();
+        let mut cfg = Config::default();
+        cfg.filter.border = 1;
+        let mut samples = 0;
+        for i in 0..40 {
+            cfg.zoom.radius = if i < 20 { 150 } else { 600 };
+            let p = Pipeline { zoom: Some(&cfg.zoom), invert: None, filter: Some(&cfg.filter), grade: ColorGrade { sharpness: 1.0, ..cfg.grade }, levels: (0.0, 1.0) };
+            let t = std::time::Instant::now();
+            if lens.frame(center, &p, p.sizes((640, 360)), true).expect("frame").is_some() {
+                samples += 1;
+            }
+            if i % 10 == 0 {
+                println!("frame {i} took {:?}", t.elapsed());
+            }
+        }
+        assert!(samples > 10, "auto-levels samples arrived {samples} times");
+    }
+
+    #[test]
+    fn gpu_matches_the_cpu_lenses() {
+        let mut cfg = Config::default(); // zoom 3x circle 150 with a border
+        cfg.zoom.factor = 2.5;
+        cfg.invert = Lens { shape: LensShape::Rect, half_width: 40, half_height: 25, border: 2, border_color: [255, 0, 0, 255], ..cfg.invert };
+        cfg.filter = Lens { radius: 90, border: 1, ..cfg.filter };
+        cfg.filter.shape = LensShape::Circle;
+        let grade = ColorGrade { auto_levels: true, contrast: 1.3, brightness: 0.05, gamma: 1.35, saturation: 1.4, sharpness: 0.0 };
+        let p = Pipeline { zoom: Some(&cfg.zoom), invert: Some(&cfg.invert), filter: Some(&cfg.filter), grade, levels: (0.1, 0.8) };
+        let sizes = p.sizes((1280, 720));
+        let (cw, ch) = sizes.cap;
+        // Deterministic noise, so every lookup lands on a distinct color.
+        let cap: Vec<u8> = (0..(cw * ch * 4) as u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let cross = render::crosshair(&Crosshair::default());
+
+        let mut cpu = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).unwrap();
+        render::lenses(&mut cpu, &cap, sizes.cap, &p, Some(&cross));
+        let gpu = gpu_lenses(&cap, sizes.cap, &p, sizes, Some(&cross));
+        let worst = cpu.data().iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 2, "largest channel difference {worst}");
+    }
+}

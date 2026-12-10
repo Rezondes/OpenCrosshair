@@ -1,20 +1,24 @@
-//! The overlay thread: two click-through layered windows (crosshair and lens),
-//! hotkey polling, screen capture for the lenses, and config autosave.
+//! The overlay thread: the click-through crosshair window, the lens window (GPU,
+//! with a layered CPU window as fallback and for the size preview), hotkey polling,
+//! screen capture for the lenses, and config autosave.
 //!
-//! The lens window is excluded from screen capture, otherwise the lens would
+//! The lens windows are excluded from screen capture, otherwise the lens would
 //! capture itself. The crosshair window stays capturable (OBS sees it) unless
 //! the user turns on `hide_from_capture`.
 
+mod gpu;
 mod win;
 
 use crate::config::{Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State};
-use crate::{render, system, tray};
+use crate::render::{self, Pipeline};
+use crate::{system, tray};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
+use gpu::GpuLens;
 use win::{Capture, LayeredWindow, pump_messages};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
@@ -36,7 +40,7 @@ fn lens_key(keys: &Keys, lens: &Lens, all: &[Hotkey], m: input::Mods, on: &mut b
 /// Applies hotkeys to the state. Returns true if the settings window should open.
 fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     let h = st.cfg.hotkeys;
-    let (zoom, invert) = (st.cfg.zoom, st.cfg.invert);
+    let (zoom, invert, filter) = (st.cfg.zoom, st.cfg.invert, st.cfg.filter);
     let all = st.cfg.hotkeys();
     // Sample even while suppressed so edges stay correct afterwards.
     keys.sample(&all);
@@ -58,6 +62,7 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     }
     lens_key(keys, &zoom, &all, m, &mut st.zoom_on, act);
     lens_key(keys, &invert, &all, m, &mut st.invert_on, act);
+    lens_key(keys, &filter, &all, m, &mut st.filter_on, act);
     fired(&h.open_settings)
 }
 
@@ -87,6 +92,13 @@ pub fn run(shared: Arc<Shared>) {
     let mut cfg = Config::default();
     let mut drawn: Option<(u64, (i32, i32))> = None;
     let mut center = (0, 0);
+    let mut max_half = (0, 0);
+    // The GPU lens, set up on first use and again after a failure, at most every few seconds.
+    let mut gpu: Option<GpuLens> = None;
+    let mut gpu_tried: Option<Instant> = None;
+    let mut gpu_cross: Option<u64> = None;
+    // Auto-levels black and white point, smoothed over frames so muzzle flashes do not flicker.
+    let mut levels = (0.0, 1.0);
     let mut cross_excluded = None;
     // None = never ran, so both fire on the first tick. (Subtracting from
     // Instant::now() would panic right after boot.)
@@ -115,7 +127,7 @@ pub fn run(shared: Arc<Shared>) {
         // Only copies happen under the lock; rendering, disk and shell calls come after,
         // so a slow disk or a busy Explorer never stalls the settings window.
         let mut changed = None;
-        let (visible, zoom_on, invert_on, lens_preview, open_settings) = {
+        let (visible, zoom_on, invert_on, filter_on, lens_preview, open_settings) = {
             let mut st = shared.lock();
             let open = hotkeys(&mut st, &mut keys, settings_focused);
             if game_check {
@@ -125,7 +137,7 @@ pub fn run(shared: Arc<Shared>) {
                 seen_rev = st.revision;
                 changed = Some(st.cfg.clone());
             }
-            (st.visible, st.zoom_on, st.invert_on, st.lens_preview && settings_shown, open)
+            (st.visible, st.zoom_on, st.invert_on, st.filter_on, st.lens_preview && settings_shown, open)
         };
         let mut monitor_moved = false;
         if let Some(new) = changed {
@@ -142,9 +154,17 @@ pub fn run(shared: Arc<Shared>) {
 
         if monitor_moved || last_housekeeping.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
             last_housekeeping = Some(Instant::now());
-            center = system::monitor_center(&cfg.monitor);
+            let (c, size) = system::monitor_bounds(&cfg.monitor);
+            if c != center {
+                gpu = None; // another monitor may hang on another GPU
+            }
+            // The odd-sided lens window must not spill onto the next monitor.
+            (center, max_half) = (c, ((size.0 - 1) / 2, (size.1 - 1) / 2));
             // Games and other overlays fight for the top; the crosshair must win over our lens too.
             lens_win.raise();
+            if let Some(g) = &gpu {
+                g.raise();
+            }
             cross_win.raise();
         }
 
@@ -153,6 +173,8 @@ pub fn run(shared: Arc<Shared>) {
         let lenses_allowed = !cfg.only_in_games || in_game;
         let zoom = (zoom_on && lenses_allowed).then_some(&cfg.zoom);
         let invert = (invert_on && lenses_allowed).then_some(&cfg.invert);
+        let filter = (filter_on && lenses_allowed).then_some(&cfg.filter);
+        let pipeline = Pipeline { zoom, invert, filter, grade: cfg.grade, levels };
         // While zooming, the lens draws the crosshair magnified instead of this window.
         let cross_in_lens = visible && allowed && zoom.is_some();
         if !visible || !allowed || cross_in_lens {
@@ -164,15 +186,26 @@ pub fn run(shared: Arc<Shared>) {
         }
 
         // Screen capture sees layered windows, so the lens would magnify our own crosshair.
-        let exclude = cfg.hide_from_capture || zoom.is_some() || invert.is_some();
+        let exclude = cfg.hide_from_capture || !pipeline.is_empty();
         if cross_excluded != Some(exclude) {
             cross_win.exclude_from_capture(exclude);
             cross_excluded = Some(exclude);
         }
-        if zoom.is_none() && invert.is_none() {
+        // Set up ahead of the first key press: it takes a few hundred milliseconds.
+        let lens_bound = [&cfg.zoom, &cfg.invert, &cfg.filter].iter().any(|l| l.key.key != 0);
+        if gpu.is_none() && lens_bound && gpu_tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            gpu_tried = Some(Instant::now());
+            gpu = GpuLens::new(center).inspect_err(|e| eprintln!("GPU lens unavailable, using the CPU: {e}")).ok();
+            gpu_cross = None;
+        }
+        if pipeline.is_empty() {
+            if let Some(g) = &mut gpu {
+                g.hide();
+            }
             if lens_preview {
                 if preview_drawn != Some((seen_rev, center)) {
-                    lens_win.present(&render::lens_outlines(&cfg.zoom, &cfg.invert), center);
+                    let outlines = [(&cfg.zoom, render::ZOOM_PREVIEW), (&cfg.invert, render::INVERT_PREVIEW), (&cfg.filter, render::FILTER_PREVIEW)];
+                    lens_win.present(&render::lens_outlines(&outlines, max_half), center);
                     cross_win.raise();
                     preview_drawn = Some((seen_rev, center));
                 }
@@ -184,13 +217,53 @@ pub fn run(shared: Arc<Shared>) {
             continue;
         }
         preview_drawn = None;
-        let (cap_side, out_side) = render::lens_sizes(zoom, invert);
-        let Some(grab) = capture.grab(center.0, center.1, cap_side) else {
+        let sizes = pipeline.sizes(max_half);
+        let smooth = |levels: &mut (f32, f32), mut samples: Vec<u8>| {
+            let (lo, hi) = render::levels(&mut samples);
+            *levels = (levels.0 + (lo - levels.0) * 0.15, levels.1 + (hi - levels.1) * 0.15);
+        };
+
+        if let Some(g) = &mut gpu {
+            let started = Instant::now();
+            let drawn = (|| {
+                if gpu_cross != Some(seen_rev) {
+                    g.set_crosshair(&cross)?;
+                    gpu_cross = Some(seen_rev);
+                }
+                g.frame(center, &pipeline, sizes, cross_in_lens)
+            })();
+            match drawn {
+                Ok(samples) => {
+                    if let Some(s) = samples {
+                        smooth(&mut levels, s);
+                    }
+                    lens_win.hide();
+                    if g.show() {
+                        cross_win.raise();
+                    }
+                    // Present waits for the refresh; a hidden or occluded window returns at once.
+                    if started.elapsed() < Duration::from_millis(2) {
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("GPU lens failed, using the CPU: {e}");
+                    gpu = None;
+                }
+            }
+        }
+
+        let Some(grab) = capture.grab(center, sizes.cap) else {
             std::thread::sleep(Duration::from_millis(4));
             continue;
         };
-        let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
-        render::lenses(&mut out, grab, cap_side, zoom, invert, cross_in_lens.then_some(&cross));
+        if let Some(f) = filter.filter(|_| cfg.grade.auto_levels) {
+            let (w, h) = f.half();
+            smooth(&mut levels, render::luma_samples(grab, sizes.cap, (w as i32, h as i32), 8));
+        }
+        let mut out = Pixmap::new(sizes.out.0 as u32, sizes.out.1 as u32).expect("lens size is clamped to the monitor");
+        render::lenses(&mut out, grab, sizes.cap, &pipeline, cross_in_lens.then_some(&cross));
         let was_shown = lens_win.shown();
         lens_win.present(&out, center);
         if !was_shown {

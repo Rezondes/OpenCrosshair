@@ -1,8 +1,8 @@
-//! CPU rendering of the crosshair and the zoom / inversion lenses.
+//! CPU rendering of the crosshair and the zoom, inversion and filter lenses.
 //! Output is tiny-skia's premultiplied RGBA.
 
-use crate::config::{Crosshair, DotShape, Lens, Outline, Rgba};
-use tiny_skia::{FilterQuality, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use crate::config::{ColorGrade, Crosshair, DotShape, Lens, LensShape, Outline, Rgba};
+use tiny_skia::{FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 fn paint(c: Rgba) -> Paint<'static> {
     let mut p = Paint::default();
@@ -130,113 +130,242 @@ pub fn crosshair(c: &Crosshair) -> Pixmap {
     pm
 }
 
-/// Draws the active lenses around the middle pixel of `out`.
-/// `cap` is a BGRA screen grab of side `cap_side` with the screen center in its middle pixel.
-/// Pipeline: the screen is inverted first, then zoomed, so an active inversion is
-/// magnified along with the rest. `cross` (from [`crosshair`]) is magnified into the
-/// zoom lens like the screen behind it.
-pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, invert: Option<&Lens>, cross: Option<&Pixmap>) {
-    let side = out.width() as i32;
-    let oc = side / 2;
-    let cc = cap_side / 2;
+/// The lenses that are on this frame. The screen is filtered, then inverted, then
+/// zoomed: the filter and inversion shapes are measured on the screen, the zoom shape
+/// on the output, so the zoom magnifies the other two.
+#[derive(Clone, Copy)]
+pub struct Pipeline<'a> {
+    pub zoom: Option<&'a Lens>,
+    pub invert: Option<&'a Lens>,
+    pub filter: Option<&'a Lens>,
+    pub grade: ColorGrade,
+    /// Black and white point for `grade.auto_levels`, 0..=1 (see [`levels`]).
+    pub levels: (f32, f32),
+}
+
+/// Output and capture rectangles around the screen center, as (width, height).
+/// Both sides are odd, so the screen center is a middle pixel.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sizes {
+    pub cap: (i32, i32),
+    pub out: (i32, i32),
+}
+
+impl Pipeline<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.zoom.is_none() && self.invert.is_none() && self.filter.is_none()
+    }
+
+    pub fn factor(&self) -> f32 {
+        self.zoom.map_or(1.0, |z| z.factor)
+    }
+
+    /// What the lenses need around the center, at most `max_half` (half the monitor) each way.
+    pub fn sizes(&self, max_half: (i32, i32)) -> Sizes {
+        let f = self.factor();
+        let zoom_src = self.zoom.map(|z| {
+            let (w, h) = z.half();
+            ((w as f32 / f).ceil() as i32 + 1, (h as f32 / f).ceil() as i32 + 1)
+        });
+        let screen = [self.invert, self.filter].into_iter().flatten().map(|l| (l.half().0 as i32, l.half().1 as i32));
+        let src = zoom_src.into_iter().chain(screen).fold((0, 0), max2);
+        let out = [self.zoom, self.invert, self.filter].into_iter().flatten().map(|l| {
+            let (w, h) = l.half();
+            let pad = l.border as i32 + 2;
+            (w as i32 + pad, h as i32 + pad)
+        });
+        let out = out.fold((0, 0), max2);
+        let side = |(w, h): (i32, i32)| (2 * w.min(max_half.0) + 1, 2 * h.min(max_half.1) + 1);
+        Sizes { cap: side(src), out: side(out) }
+    }
+}
+
+fn max2(a: (i32, i32), b: (i32, i32)) -> (i32, i32) {
+    (a.0.max(b.0), a.1.max(b.1))
+}
+
+/// How far the pixel at (`dx`, `dy`) from the center lies outside `l`'s edge, with
+/// the shape scaled by `scale`; zero or less is inside. The edge runs half a pixel
+/// beyond the outermost pixel, so a rectangle of half width `w` covers `2w + 1` pixels.
+/// The GPU shader repeats this rule.
+pub fn outside(l: &Lens, dx: f32, dy: f32, scale: f32) -> f32 {
+    let (w, h) = l.half();
+    let (w, h) = ((w as f32 + 0.5) * scale, (h as f32 + 0.5) * scale);
+    match l.shape {
+        LensShape::Circle => (dx * dx + dy * dy).sqrt() - w,
+        LensShape::Rect => (dx.abs() - w).max(dy.abs() - h),
+    }
+}
+
+/// Share of a pixel covered by a border `width` wide just outside an edge `d` away.
+pub fn border_coverage(d: f32, width: u32) -> f32 {
+    (d + 0.5).clamp(0.0, 1.0) - (d + 0.5 - width as f32).clamp(0.0, 1.0)
+}
+
+/// Lifts a quotient that lands a hair below .5 (float division is not exact on
+/// every GPU) over it, so both paths round it alike. The shader uses the same value.
+const NUDGE: f32 = 1e-3;
+
+/// Screen offset shown at output offset `d` inside the zoom lens: rounded half away from zero.
+fn zoomed(d: i32, factor: f32) -> i32 {
+    ((d.abs() as f32 / factor + 0.5 + NUDGE).floor() as i32) * d.signum()
+}
+
+/// Black and white point (1st and 99th percentile) of 8-bit luminance samples, 0..=1.
+/// A nearly flat area gets none, or stretching would turn its noise into full contrast.
+pub fn levels(lum: &mut [u8]) -> (f32, f32) {
+    if lum.is_empty() {
+        return (0.0, 1.0);
+    }
+    lum.sort_unstable();
+    let n = lum.len() - 1;
+    let (lo, hi) = (lum[n / 100] as f32 / 255.0, lum[n * 99 / 100] as f32 / 255.0);
+    if hi - lo < 0.1 { (0.0, 1.0) } else { (lo, hi) }
+}
+
+/// Rec. 601 luma of 8-bit RGB, as the shader computes it.
+pub fn luma(rgb: [u8; 3]) -> u8 {
+    (0.299 * rgb[0] as f32 + 0.587 * rgb[1] as f32 + 0.114 * rgb[2] as f32).round() as u8
+}
+
+/// The per-channel part of `g` (levels, contrast, brightness, gamma) as a table.
+fn grade_table(g: &ColorGrade, levels: (f32, f32)) -> [f32; 256] {
+    let (lo, hi) = if g.auto_levels { levels } else { (0.0, 1.0) };
+    std::array::from_fn(|i| {
+        let v = ((i as f32 / 255.0 - lo) / (hi - lo)).clamp(0.0, 1.0);
+        ((v - 0.5) * g.contrast + 0.5 + g.brightness).clamp(0.0, 1.0).powf(g.gamma)
+    })
+}
+
+fn saturate(c: [f32; 3], s: f32) -> [f32; 3] {
+    let l = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    c.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
+}
+
+/// Premultiplied "over": `src` on top of `dst`.
+fn over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| src[i] + dst[i] * (1.0 - src[3]))
+}
+
+fn premultiplied(c: Rgba, coverage: f32) -> [f32; 4] {
+    let a = c[3] as f32 / 255.0 * coverage;
+    [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
+}
+
+/// Draws the lenses of `p` around the middle pixel of `out`, the CPU twin of the GPU
+/// shader. `cap` is a BGRA screen grab of `cap_size` with the screen center in its
+/// middle pixel. `cross` (from [`crosshair`]) is magnified into the zoom lens like
+/// the screen behind it. Sharpening is left to the GPU.
+pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_size: (i32, i32), p: &Pipeline, cross: Option<&Pixmap>) {
+    let (w, h) = (out.width() as i32, out.height() as i32);
+    let (ox, oy) = (w / 2, h / 2);
+    let (cw, ch) = cap_size;
     let src = |x: i32, y: i32| -> [u8; 3] {
-        let (x, y) = ((cc + x).clamp(0, cap_side - 1), (cc + y).clamp(0, cap_side - 1));
-        let i = ((y * cap_side + x) * 4) as usize;
+        let (x, y) = ((cw / 2 + x).clamp(0, cw - 1), (ch / 2 + y).clamp(0, ch - 1));
+        let i = ((y * cw + x) * 4) as usize;
         [cap[i + 2], cap[i + 1], cap[i]]
     };
-    let rz2 = zoom.map_or(-1, |z| (z.radius * z.radius) as i32);
-    let ri2 = invert.map_or(-1, |i| (i.radius * i.radius) as i32);
-    let factor = zoom.map_or(1.0, |z| z.factor);
+    let f = p.factor();
+    let table = grade_table(&p.grade, p.levels);
+    let cross = cross.filter(|_| p.zoom.is_some());
     let data = out.data_mut();
-    for y in 0..side {
-        let dy = y - oc;
-        for x in 0..side {
-            let dx = x - oc;
-            let d2 = dx * dx + dy * dy;
+    for y in 0..h {
+        let dy = y - oy;
+        for x in 0..w {
+            let dx = x - ox;
+            let in_zoom = p.zoom.is_some_and(|z| outside(z, dx as f32, dy as f32, 1.0) <= 0.0);
             // Screen pixel shown here: magnified inside the zoom lens, 1:1 elsewhere.
-            let (sx, sy) = if d2 <= rz2 {
-                ((dx as f32 / factor).round() as i32, (dy as f32 / factor).round() as i32)
-            } else if d2 <= ri2 {
-                (dx, dy)
-            } else {
-                continue;
-            };
-            let mut rgb = src(sx, sy);
-            // The inversion radius is measured on the screen, before zooming.
-            if sx * sx + sy * sy <= ri2 {
-                rgb = rgb.map(|v| 255 - v);
+            let (sx, sy) = if in_zoom { (zoomed(dx, f), zoomed(dy, f)) } else { (dx, dy) };
+            let on_screen = |l: Option<&Lens>| l.is_some_and(|l| outside(l, sx as f32, sy as f32, 1.0) <= 0.0);
+            let (in_invert, in_filter) = (on_screen(p.invert), on_screen(p.filter));
+            let mut px = [0.0; 4];
+            if in_zoom || in_invert || in_filter {
+                let rgb = src(sx, sy);
+                let mut c = rgb.map(|v| v as f32 / 255.0);
+                if in_filter {
+                    c = saturate(rgb.map(|v| table[v as usize]), p.grade.saturation);
+                }
+                if in_invert {
+                    c = c.map(|v| 1.0 - v);
+                }
+                px = [c[0], c[1], c[2], 1.0];
+                if in_zoom && let Some(cross) = cross {
+                    // Nearest neighbour, the same cell the zoomed screen pixel uses.
+                    let ext = cross.width() as i32 / 2;
+                    let cell = |d: i32| (d as f32 / f + ext as f32 + 0.5 + NUDGE).floor() as i32;
+                    let (u, v) = (cell(dx), cell(dy));
+                    if (0..cross.width() as i32).contains(&u) && (0..cross.height() as i32).contains(&v) {
+                        let i = ((v * cross.width() as i32 + u) * 4) as usize;
+                        let c = &cross.data()[i..i + 4];
+                        px = over(px, std::array::from_fn(|k| c[k] as f32 / 255.0));
+                    }
+                }
             }
-            let i = ((y * side + x) * 4) as usize;
-            data[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-        }
-    }
-    if let (Some(z), Some(cross)) = (zoom, cross) {
-        zoomed_crosshair(out, cross, z);
-    }
-    if let Some(z) = zoom.filter(|z| z.border > 0) {
-        ring(out, z.radius as f32, z.border, z.border_color);
-    }
-    if let Some(i) = invert.filter(|i| i.border > 0) {
-        let r = i.radius as f32;
-        // Where the inverted area's edge is visible: magnified inside the zoom lens,
-        // 1:1 outside it, or nowhere when it falls just beyond the zoom lens.
-        let edge = match zoom {
-            None => Some(r),
-            Some(z) if r * z.factor <= z.radius as f32 => Some(r * z.factor),
-            Some(z) if r > z.radius as f32 => Some(r),
-            Some(_) => None,
-        };
-        if let Some(edge) = edge {
-            ring(out, edge, i.border, i.border_color);
+            // Borders of the filter and inversion are magnified with the screen inside the zoom lens.
+            let scale = if in_zoom { f } else { 1.0 };
+            for (lens, s) in [(p.zoom, 1.0), (p.invert, scale), (p.filter, scale)] {
+                if let Some(l) = lens.filter(|l| l.border > 0) {
+                    let cov = border_coverage(outside(l, dx as f32, dy as f32, s), l.border);
+                    if cov > 0.0 {
+                        px = over(px, premultiplied(l.border_color, cov));
+                    }
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            for k in 0..4 {
+                data[i + k] = (px[k] * 255.0).round() as u8;
+            }
         }
     }
 }
 
-/// Ring just outside `radius` around the middle pixel.
-fn ring(out: &mut Pixmap, radius: f32, width: u32, color: Rgba) {
-    let c = out.width() as f32 / 2.0;
-    if let Some(p) = PathBuilder::from_circle(c, c, radius + width as f32 / 2.0) {
-        out.stroke_path(&p, &paint(color), &Stroke { width: width as f32, ..Stroke::default() }, Transform::identity(), None);
+/// Luminance of every `step`-th pixel of `cap` inside the half extents `half`
+/// around its middle, for [`levels`].
+pub fn luma_samples(cap: &[u8], cap_size: (i32, i32), half: (i32, i32), step: usize) -> Vec<u8> {
+    let (cw, ch) = cap_size;
+    let (x0, x1) = ((cw / 2 - half.0).max(0), (cw / 2 + half.0).min(cw - 1));
+    let (y0, y1) = ((ch / 2 - half.1).max(0), (ch / 2 + half.1).min(ch - 1));
+    let mut out = Vec::new();
+    for y in (y0..=y1).step_by(step) {
+        for x in (x0..=x1).step_by(step) {
+            let i = ((y * cw + x) * 4) as usize;
+            out.push(luma([cap[i + 2], cap[i + 1], cap[i]]));
+        }
     }
+    out
 }
 
-/// Colors of the on-screen radius preview, shared with the settings window.
+/// Colors of the on-screen lens preview, shared with the settings window.
 pub const ZOOM_PREVIEW: Rgba = [0, 200, 255, 255];
 pub const INVERT_PREVIEW: Rgba = [255, 80, 200, 255];
+pub const FILTER_PREVIEW: Rgba = [255, 196, 0, 255];
 
-/// Both lens radii as colored rings, for sizing them in the settings window.
-pub fn lens_outlines(zoom: &Lens, invert: &Lens) -> Pixmap {
-    let r = zoom.radius.max(invert.radius) as i32 + 4;
-    let side = (2 * r + 1) as u32;
-    let mut pm = Pixmap::new(side, side).expect("radius is clamped");
-    for (lens, color) in [(zoom, ZOOM_PREVIEW), (invert, INVERT_PREVIEW)] {
-        // Dark halo under the color keeps the ring visible on any background.
-        ring(&mut pm, lens.radius as f32 - 1.0, 4, [0, 0, 0, 150]);
-        ring(&mut pm, lens.radius as f32, 2, color);
+/// Outline of `l`'s shape grown by `grow`, `width` wide, around the middle of `pm`.
+fn outline(pm: &mut Pixmap, l: &Lens, grow: f32, width: f32, color: Rgba) {
+    let (cx, cy) = (pm.width() as f32 / 2.0, pm.height() as f32 / 2.0);
+    let (w, h) = l.half();
+    let (w, h) = (w as f32 + 0.5 + grow + width / 2.0, h as f32 + 0.5 + grow + width / 2.0);
+    let path = match l.shape {
+        LensShape::Circle => PathBuilder::from_circle(cx, cy, w),
+        LensShape::Rect => Rect::from_ltrb(cx - w, cy - h, cx + w, cy + h).map(PathBuilder::from_rect),
+    };
+    if let Some(p) = path {
+        pm.stroke_path(&p, &paint(color), &Stroke { width, ..Stroke::default() }, Transform::identity(), None);
+    }
+}
+
+/// Each lens's shape as a colored outline, for sizing them in the settings window.
+/// At most `max_half` (half the monitor) each way from the center.
+pub fn lens_outlines(lenses: &[(&Lens, Rgba)], max_half: (i32, i32)) -> Pixmap {
+    let (w, h) = lenses.iter().map(|(l, _)| (l.half().0 as i32 + 4, l.half().1 as i32 + 4)).fold((0, 0), max2);
+    let (w, h) = (2 * w.min(max_half.0) + 1, 2 * h.min(max_half.1) + 1);
+    let mut pm = Pixmap::new(w as u32, h as u32).expect("lens size is clamped");
+    for (lens, color) in lenses {
+        // Dark halo under the color keeps the outline visible on any background.
+        outline(&mut pm, lens, -1.0, 4.0, [0, 0, 0, 150]);
+        outline(&mut pm, lens, 0.0, 2.0, *color);
     }
     pm
-}
-
-/// Scales `cross` by the zoom factor around the lens center, clipped to the lens.
-/// Its middle pixel lands where the zoomed screen center does, so both line up.
-fn zoomed_crosshair(out: &mut Pixmap, cross: &Pixmap, zoom: &Lens) {
-    let c = out.width() as f32 / 2.0; // middle pixel's center, side is odd
-    let mut clip = Mask::new(out.width(), out.height()).expect("lens side > 0");
-    if let Some(circle) = PathBuilder::from_circle(c, c, zoom.radius as f32 + 0.5) {
-        clip.fill_path(&circle, FillRule::Winding, true, Transform::identity());
-    }
-    let half = cross.width() as f32 / 2.0;
-    let t = Transform::from_translate(-half, -half).post_scale(zoom.factor, zoom.factor).post_translate(c, c);
-    // Nearest keeps magnified pixels blocky, matching the zoomed screen.
-    let paint = PixmapPaint { quality: FilterQuality::Nearest, ..PixmapPaint::default() };
-    out.draw_pixmap(0, 0, cross.as_ref(), &paint, t, Some(&clip));
-}
-
-/// Screen pixels the lenses need around the center: (capture side, output side).
-pub fn lens_sizes(zoom: Option<&Lens>, invert: Option<&Lens>) -> (i32, i32) {
-    let need_src = zoom.map_or(0, |z| (z.radius as f32 / z.factor).ceil() as i32 + 1).max(invert.map_or(0, |i| i.radius as i32));
-    let need_out = [zoom, invert].into_iter().flatten().map(|l| (l.radius + l.border) as i32 + 2).max().unwrap_or(0);
-    (2 * need_src + 1, 2 * need_out + 1)
 }
 
 #[cfg(test)]
@@ -324,18 +453,30 @@ mod tests {
         assert_eq!(px(&pm, m + 4, m)[3], 0);
     }
 
+    const SCREEN: (i32, i32) = (1280, 720);
+
+    fn pipe<'a>(zoom: Option<&'a Lens>, invert: Option<&'a Lens>, filter: Option<&'a Lens>) -> Pipeline<'a> {
+        Pipeline { zoom, invert, filter, grade: ColorGrade::NEUTRAL, levels: (0.0, 1.0) }
+    }
+
+    /// Runs the CPU lenses on a gray capture with a white center pixel.
+    fn run(p: &Pipeline, cross: Option<&Pixmap>) -> (Pixmap, i32, i32) {
+        let s = p.sizes(SCREEN);
+        let (cw, ch) = s.cap;
+        let mut cap = vec![100u8; (cw * ch * 4) as usize];
+        let ci = ((ch / 2 * cw + cw / 2) * 4) as usize;
+        cap[ci..ci + 3].copy_from_slice(&[255, 255, 255]);
+        let mut out = Pixmap::new(s.out.0 as u32, s.out.1 as u32).unwrap();
+        lenses(&mut out, &cap, s.cap, p, cross);
+        (out, s.out.0 / 2, s.out.1 / 2)
+    }
+
     #[test]
     fn invert_then_zoom() {
         let mut cfg = Config::default(); // zoom 3x, radius 150
+        cfg.zoom.border = 0;
         cfg.invert.radius = 30;
-        let (cs, os) = lens_sizes(Some(&cfg.zoom), Some(&cfg.invert));
-        // Capture: everything gray, the center pixel white.
-        let mut cap = vec![100u8; (cs * cs * 4) as usize];
-        let ci = ((cs / 2 * cs + cs / 2) * 4) as usize;
-        cap[ci..ci + 3].copy_from_slice(&[255, 255, 255]);
-        let mut out = Pixmap::new(os as u32, os as u32).unwrap();
-        lenses(&mut out, &cap, cs, Some(&cfg.zoom), Some(&cfg.invert), None);
-        let m = os / 2;
+        let (out, m, _) = run(&pipe(Some(&cfg.zoom), Some(&cfg.invert), None), None);
         assert_eq!(px(&out, m, m), [0, 0, 0, 255], "white center, inverted");
         assert_eq!(px(&out, m + 1, m), [0, 0, 0, 255], "zoom 3x spreads the center pixel");
         assert_eq!(px(&out, m + 60, m), [155, 155, 155, 255], "screen px 20 is inside the inversion, shown at 60");
@@ -344,38 +485,79 @@ mod tests {
 
         // An inversion wider than the zoom lens continues 1:1 around it.
         cfg.invert.radius = 200;
-        let (cs, os) = lens_sizes(Some(&cfg.zoom), Some(&cfg.invert));
-        let cap = vec![100u8; (cs * cs * 4) as usize];
-        let mut out = Pixmap::new(os as u32, os as u32).unwrap();
-        lenses(&mut out, &cap, cs, Some(&cfg.zoom), Some(&cfg.invert), None);
-        let m = os / 2;
+        let (out, m, _) = run(&pipe(Some(&cfg.zoom), Some(&cfg.invert), None), None);
         assert_eq!(px(&out, m + 180, m), [155, 155, 155, 255]);
     }
 
     #[test]
-    fn outlines_mark_both_radii() {
-        let cfg = Config::default(); // zoom radius 150, invert radius 100
-        let pm = lens_outlines(&cfg.zoom, &cfg.invert);
-        let m = pm.width() as i32 / 2;
-        assert_eq!(px(&pm, m + 151, m)[..3], ZOOM_PREVIEW[..3]);
-        assert_eq!(px(&pm, m + 101, m)[..3], INVERT_PREVIEW[..3]);
-        assert_eq!(px(&pm, m, m)[3], 0, "inside stays clear");
+    fn rectangles_cover_their_half_sizes() {
+        let l = Lens { shape: LensShape::Rect, half_width: 40, half_height: 10, border: 0, ..Lens::default() };
+        let (out, mx, my) = run(&pipe(None, Some(&l), None), None);
+        assert_eq!((out.width(), out.height()), (2 * 42 + 1, 2 * 12 + 1));
+        assert_eq!(px(&out, mx + 40, my + 10), [155, 155, 155, 255], "corner pixel is inside");
+        assert_eq!(px(&out, mx + 41, my)[3], 0, "one more is outside");
+        assert_eq!(px(&out, mx, my + 11)[3], 0);
+    }
+
+    #[test]
+    fn sizes_stop_at_the_monitor() {
+        let l = Lens { radius: 2000, ..Lens::default() };
+        let s = pipe(Some(&l), None, None).sizes(SCREEN);
+        assert_eq!(s.out, (2 * 1280 + 1, 2 * 720 + 1));
+        assert_eq!(s.cap, (2 * 668 + 1, 2 * 668 + 1), "2000 / 3x, rounded up, plus one");
+    }
+
+    #[test]
+    fn borders_sit_just_outside_and_scale_inside_the_zoom() {
+        let mut cfg = Config::default(); // zoom 3x radius 150, border 2
+        cfg.invert = Lens { radius: 20, border: 1, border_color: [255, 0, 0, 255], ..cfg.invert };
+        let (out, m, _) = run(&pipe(Some(&cfg.zoom), Some(&cfg.invert), None), None);
+        assert_eq!(px(&out, m + 151, m), [200, 200, 200, 200], "zoom border: white at 200 alpha, premultiplied");
+        assert_eq!(px(&out, m + 150, m)[3], 255, "lens content up to the edge");
+        // Inversion edge at 20.5 screen px is 61.5 output px inside the 3x zoom.
+        assert_eq!(px(&out, m + 62, m), [255, 0, 0, 255], "inversion border, magnified position");
+        assert_eq!(px(&out, m + 60, m), [155, 155, 155, 255], "inverted content");
+    }
+
+    #[test]
+    fn filter_grades_only_its_area() {
+        let filter = Lens { radius: 20, border: 0, ..Lens::default() };
+        let mut p = pipe(None, None, Some(&filter));
+        p.grade = ColorGrade { gamma: 2.0, ..ColorGrade::NEUTRAL };
+        let (out, m, _) = run(&p, None);
+        let expect = ((100.0f32 / 255.0).powf(2.0) * 255.0).round() as u8;
+        assert_eq!(px(&out, m + 5, m), [expect, expect, expect, 255]);
+        assert_eq!(px(&out, m + 21, m)[3], 0);
+        // Auto levels stretch the 1st to 99th percentile to full range.
+        let mut samples: Vec<u8> = (0..=200).map(|i| 50 + i / 2).collect();
+        let (lo, hi) = levels(&mut samples);
+        assert_eq!(((lo * 255.0).round(), (hi * 255.0).round()), (51.0, 149.0));
+        assert_eq!(levels(&mut vec![80; 50]), (0.0, 1.0), "flat area is left alone");
+    }
+
+    #[test]
+    fn outlines_mark_every_lens() {
+        let cfg = Config::default(); // zoom radius 150, invert radius 100, filter rect 240 x 135
+        let pm = lens_outlines(&[(&cfg.zoom, ZOOM_PREVIEW), (&cfg.invert, INVERT_PREVIEW), (&cfg.filter, FILTER_PREVIEW)], SCREEN);
+        let (mx, my) = (pm.width() as i32 / 2, pm.height() as i32 / 2);
+        assert_eq!(px(&pm, mx + 151, my)[..3], ZOOM_PREVIEW[..3]);
+        assert_eq!(px(&pm, mx + 101, my)[..3], INVERT_PREVIEW[..3]);
+        assert_eq!(px(&pm, mx + 241, my)[..3], FILTER_PREVIEW[..3]);
+        assert_eq!(px(&pm, mx, my + 136)[..3], FILTER_PREVIEW[..3]);
+        assert_eq!(px(&pm, mx, my)[3], 0, "inside stays clear");
     }
 
     #[test]
     fn crosshair_is_zoomed_with_the_lens() {
-        let cfg = Config::default(); // zoom 3x, radius 150
+        let mut cfg = Config::default(); // zoom 3x, radius 150
+        cfg.zoom.border = 0;
         let mut c = Crosshair::default();
         c.lines.outline.enabled = false;
         c.lines.thickness = 1;
         c.dot = crate::config::Dot { enabled: true, size: 1, color: [255, 0, 0, 255], ..Default::default() };
         c.dot.outline.enabled = false;
         let cross = crosshair(&c);
-        let (cs, os) = lens_sizes(Some(&cfg.zoom), None);
-        let cap = vec![100u8; (cs * cs * 4) as usize];
-        let mut out = Pixmap::new(os as u32, os as u32).unwrap();
-        lenses(&mut out, &cap, cs, Some(&cfg.zoom), None, Some(&cross));
-        let m = os / 2;
+        let (out, m, _) = run(&pipe(Some(&cfg.zoom), None, None), Some(&cross));
         for d in -1..=1 {
             assert_eq!(px(&out, m + d, m), [255, 0, 0, 255], "1 px dot becomes a 3x3 block, centered");
         }

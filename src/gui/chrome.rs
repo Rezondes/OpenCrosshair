@@ -96,7 +96,7 @@ impl App {
     pub(super) fn tab_bar(&mut self, ui: &mut Ui) {
         let tabs = [
             (Tab::Crosshair, icon::CROSSHAIR, t("Crosshair", "Crosshair")),
-            (Tab::Lenses, icon::ZOOM, t("Zoom & Invert", "Zoom & Invertierung")),
+            (Tab::Lenses, icon::ZOOM, t("Lenses", "Lupen")),
             (Tab::Hotkeys, icon::KEYBOARD, t("Hotkeys", "Hotkeys")),
             (Tab::Share, icon::SHARE, t("Share", "Teilen")),
             (Tab::General, icon::SETTINGS, t("General", "Allgemein")),

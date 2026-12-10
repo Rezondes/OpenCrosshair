@@ -1,7 +1,7 @@
-//! The other pages: zoom and inversion, hotkeys, share, general.
+//! The other pages: lenses (zoom, inversion, filter), hotkeys, share, general.
 
 use super::{App, card_full, color, slider};
-use crate::config::{self, Bind, Config, Crosshair, Hotkey, KeyMode, Language, Lens};
+use crate::config::{self, Bind, ColorGrade, Config, Crosshair, Hotkey, KeyMode, Language, Lens, LensShape};
 use crate::i18n::t;
 use crate::input::{self, Capture};
 use crate::theme::{self, icon};
@@ -25,8 +25,8 @@ impl App {
 
     pub(super) fn lenses_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         hint(ui, t(
-            "Both lenses sit on the screen center. While this tab is open, their radii are outlined on the screen in the colors next to the titles. With both on, the screen is inverted first and then zoomed, so the inverted area grows by the zoom factor.",
-            "Beide Lupen sitzen in der Bildschirmmitte. Solange dieser Tab offen ist, sind ihre Radien auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Sind beide an, wird erst invertiert und dann gezoomt, die invertierte Fläche wächst also um den Zoomfaktor.",
+            "All lenses sit on the screen center. While this tab is open, their shapes are outlined on the screen in the colors next to the titles. The screen is filtered first, then inverted, then zoomed, so the zoom magnifies the other two.",
+            "Alle Lupen sitzen in der Bildschirmmitte. Solange dieser Tab offen ist, sind ihre Formen auf dem Bildschirm in den Farben neben den Titeln eingezeichnet. Der Bildschirm wird erst gefiltert, dann invertiert, dann gezoomt, der Zoom vergrößert also die beiden anderen mit.",
         ));
         ui.add_space(theme::SP_2);
         // Side by side when both cards get their full width, stacked otherwise.
@@ -35,27 +35,34 @@ impl App {
         let width = if side_by_side { (ui.available_width() - theme::SP_4) / 2.0 } else { ui.available_width() }.min(520.0);
         if side_by_side {
             ui.horizontal_top(|ui| {
-                self.lens_card(ui, cfg, true, width);
+                self.lens_card(ui, cfg, Bind::Zoom, width);
                 ui.add_space(theme::SP_4);
-                self.lens_card(ui, cfg, false, width);
+                self.lens_card(ui, cfg, Bind::Invert, width);
+            });
+            ui.horizontal_top(|ui| {
+                self.lens_card(ui, cfg, Bind::Filter, width);
+                ui.add_space(theme::SP_4);
+                look_card(ui, &mut cfg.grade, width);
             });
         } else {
-            self.lens_card(ui, cfg, true, width);
-            self.lens_card(ui, cfg, false, width);
+            self.lens_card(ui, cfg, Bind::Zoom, width);
+            self.lens_card(ui, cfg, Bind::Invert, width);
+            self.lens_card(ui, cfg, Bind::Filter, width);
+            look_card(ui, &mut cfg.grade, width);
         }
     }
 
-    fn lens_card(&mut self, ui: &mut Ui, cfg: &mut Config, zoom: bool, width: f32) {
+    fn lens_card(&mut self, ui: &mut Ui, cfg: &mut Config, bind: Bind, width: f32) {
         ui.vertical(|ui| {
             ui.set_width(width);
             card_full(ui, |ui| {
-                let (lens, ic, title, color, bind, id) = if zoom {
-                    (&mut cfg.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, Bind::Zoom, "zoom")
-                } else {
-                    (&mut cfg.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, Bind::Invert, "invert")
+                let (lens, ic, title, color, id) = match bind {
+                    Bind::Zoom => (&mut cfg.zoom, icon::ZOOM, t("Zoom", "Zoom"), render::ZOOM_PREVIEW, "zoom"),
+                    Bind::Invert => (&mut cfg.invert, icon::INVERT, t("Color inversion", "Farbinvertierung"), render::INVERT_PREVIEW, "invert"),
+                    _ => (&mut cfg.filter, icon::FILTER, t("Visibility filter", "Sichtfilter"), render::FILTER_PREVIEW, "filter"),
                 };
                 lens_title(ui, ic, title, color);
-                lens_editor(ui, id, lens, zoom);
+                lens_editor(ui, id, lens, bind == Bind::Zoom);
                 egui::Grid::new((id, "key")).num_columns(3).show(ui, |ui| self.key_button(ui, t("Key", "Taste"), bind, &mut lens.key));
             });
         });
@@ -216,11 +223,36 @@ fn lens_title(ui: &mut Ui, ic: char, text: &str, color: [u8; 4]) {
     ui.add_space(theme::SP_1);
 }
 
+/// Slider over a half size that shows and takes the full size (2 x half + 1 pixels).
+fn full_size_slider(ui: &mut Ui, label: &str, half: &mut u32) {
+    ui.label(label);
+    let slider = egui::Slider::new(half, config::LENS_RADIUS)
+        .suffix(" px")
+        .custom_formatter(|v, _| format!("{}", 2.0 * v + 1.0))
+        .custom_parser(|s| s.trim().parse::<f64>().ok().map(|v| ((v - 1.0) / 2.0).round()));
+    ui.add(slider);
+    ui.end_row();
+}
+
 fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
     theme::form_grid(id).show(ui, |ui| {
-        ui.label(t("Radius", "Radius"));
-        ui.add(egui::Slider::new(&mut lens.radius, config::LENS_RADIUS).suffix(" px"));
+        ui.label(t("Shape", "Form"));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut lens.shape, LensShape::Circle, t("Circle", "Kreis"));
+            ui.selectable_value(&mut lens.shape, LensShape::Rect, t("Rectangle", "Rechteck"));
+        });
         ui.end_row();
+        match lens.shape {
+            LensShape::Circle => {
+                ui.label(t("Radius", "Radius"));
+                ui.add(egui::Slider::new(&mut lens.radius, config::LENS_RADIUS).suffix(" px"));
+                ui.end_row();
+            }
+            LensShape::Rect => {
+                full_size_slider(ui, t("Width", "Breite"), &mut lens.half_width);
+                full_size_slider(ui, t("Height", "Höhe"), &mut lens.half_height);
+            }
+        }
         if zoom {
             ui.label(t("Magnification", "Vergrößerung"));
             ui.add(egui::Slider::new(&mut lens.factor, config::ZOOM_FACTOR).suffix("x").step_by(0.25));
@@ -234,6 +266,44 @@ fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
             ui.selectable_value(&mut lens.mode, KeyMode::Toggle, t("Toggle", "Umschalten"));
         });
         ui.end_row();
+    });
+}
+
+/// Presets and fine-tuning of the visibility filter's color grade.
+fn look_card(ui: &mut Ui, g: &mut ColorGrade, width: f32) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        card_full(ui, |ui| {
+            ui.label(theme::section_title(t("Filter look", "Filter-Look")));
+            ui.add_space(theme::SP_1);
+            ui.horizontal_wrapped(|ui| {
+                for (en, de, preset) in ColorGrade::presets() {
+                    if ui.selectable_label(*g == preset, t(en, de)).clicked() {
+                        *g = preset;
+                    }
+                }
+            });
+            ui.add_space(theme::SP_2);
+            theme::form_grid("grade").show(ui, |ui| {
+                ui.label(t("Auto contrast", "Auto-Kontrast"));
+                ui.checkbox(&mut g.auto_levels, t("stretch to full range", "auf vollen Umfang strecken"));
+                ui.end_row();
+                let mut fine = |label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
+                    ui.label(label);
+                    ui.add(egui::Slider::new(v, range).step_by(0.05));
+                    ui.end_row();
+                };
+                fine(t("Contrast", "Kontrast"), &mut g.contrast, config::CONTRAST);
+                fine(t("Brightness", "Helligkeit"), &mut g.brightness, config::BRIGHTNESS);
+                fine(t("Mid tones (gamma)", "Mitten (Gamma)"), &mut g.gamma, config::GAMMA);
+                fine(t("Saturation", "Sättigung"), &mut g.saturation, config::SATURATION);
+                fine(t("Sharpness", "Schärfe"), &mut g.sharpness, config::SHARPNESS);
+            });
+            hint(ui, t(
+                "Sharpness needs the GPU path; on the CPU fallback (Remote Desktop) it has no effect. Some games and leagues forbid such filters.",
+                "Schärfe braucht den GPU-Weg; im CPU-Rückfall (Remote Desktop) wirkt sie nicht. Manche Spiele und Ligen verbieten solche Filter.",
+            ));
+        });
     });
 }
 
