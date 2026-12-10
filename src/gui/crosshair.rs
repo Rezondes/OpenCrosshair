@@ -65,6 +65,31 @@ fn preview_zoom(box_px: f32, side: u32, manual: Option<u32>) -> (u32, bool) {
     (zoom, zoom > fit)
 }
 
+/// The topmost part `c` draws `dx`, `dy` pixels from its middle pixel `t_ms` into its
+/// animations, and for a layer its index. Each part is drawn alone, in the order they lie
+/// (layers from the last, dot, lines, circle, image); a 3 x 3 neighbourhood counts, so a
+/// thin line is easy to hit. Offsets do not count, as in the preview.
+fn part_at(c: &Crosshair, t_ms: u64, dx: i32, dy: i32) -> Option<(Part, usize)> {
+    let mut none = Crosshair { offset_x: 0, offset_y: 0, opacity: 1.0, image: ImageLayer::default(), layers: Default::default(), ..c.clone() };
+    (none.lines.enabled, none.dot.enabled, none.ring.enabled) = (false, false, false);
+    let hit = |alone: Crosshair| {
+        let pm = render::crosshair_at(&alone, t_ms);
+        let m = (pm.width() / 2) as i32;
+        (-1..=1).any(|j| (-1..=1).any(|i| u32::try_from(m + dx + i).ok().zip(u32::try_from(m + dy + j).ok()).and_then(|(x, y)| pm.pixel(x, y)).is_some_and(|p| p.alpha() > 0)))
+    };
+    let layer = (0..c.layers.len()).rev().filter(|&i| c.layers[i].visible).find(|&i| hit(Crosshair { layers: vec![c.layers[i].clone()].into(), ..none.clone() }));
+    if let Some(i) = layer {
+        return Some((Part::Layers, i));
+    }
+    let parts = [
+        (Part::Dot, c.dot.enabled, Crosshair { dot: c.dot, ..none.clone() }),
+        (Part::Lines, c.lines.enabled, Crosshair { lines: c.lines, ..none.clone() }),
+        (Part::Circle, c.ring.enabled, Crosshair { ring: c.ring, ..none.clone() }),
+        (Part::Image, !c.image.png.is_empty(), Crosshair { image: c.image.clone(), ..none.clone() }),
+    ];
+    parts.into_iter().find(|(_, on, alone)| *on && hit(alone.clone())).map(|(part, ..)| (part, 0))
+}
+
 impl App {
     /// Renders the preview texture of `c` anew when it or its animation time changed.
     fn update_preview(&mut self, ctx: &egui::Context, c: &Crosshair) {
@@ -141,8 +166,22 @@ impl App {
             if resp.double_clicked() {
                 self.preview_zoom = None;
             }
-            resp.on_hover_text(t("Preview", "Vorschau"));
             let (zoom, cropped) = preview_zoom(box_side * ppp, side, self.preview_zoom);
+            // A click picks the part under the pointer, mapped to a pixel of the texture.
+            if resp.clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+                && let Some((shown, at_ms, _)) = &self.preview
+            {
+                let px = zoom as f32 / ppp;
+                let pixel = |p: f32, middle: f32| ((p - middle) / px).floor() as i32;
+                if let Some((part, layer)) = part_at(shown, *at_ms, pixel(pos.x, rect.center().x), pixel(pos.y, rect.center().y)) {
+                    self.part = part;
+                    if part == Part::Layers {
+                        self.layer = layer;
+                    }
+                }
+            }
+            resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(t("Preview. Click a part to edit it.", "Vorschau. Ein Teil anklicken, um es zu bearbeiten."));
             let bg = theme::PREVIEW_BGS[self.preview_bg];
             let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(rect, theme::R_CONTROL, bg);
@@ -773,5 +812,25 @@ mod tests {
         assert_eq!(preview_zoom(400.0, 401, None), (1, true), "too big even at 1x");
         assert_eq!(preview_zoom(400.0, 101, Some(5)), (5, true), "set by hand past the fit");
         assert_eq!(preview_zoom(400.0, 101, Some(2)), (2, false));
+    }
+
+    #[test]
+    fn a_click_picks_the_topmost_part_under_it() {
+        use crate::config::{Layer, Shape};
+        let mut c = Crosshair::default();
+        c.dot.enabled = true;
+        c.ring.enabled = true;
+        c.layers = vec![Layer { shape: Shape::Dot { size: 4.into() }, offset_x: 30, ..Layer::default() }].into();
+        assert_eq!(part_at(&c, 0, 0, 0), Some((Part::Dot, 0)));
+        assert_eq!(part_at(&c, 0, 8, 0), Some((Part::Lines, 0)), "an arm");
+        assert_eq!(part_at(&c, 0, 8, 8), Some((Part::Circle, 0)), "the ring, between the arms");
+        assert_eq!(part_at(&c, 0, 30, 0), Some((Part::Layers, 0)));
+        assert_eq!(part_at(&c, 0, 20, 20), None, "empty");
+        // A layer lies on top of the dot, a hidden one does not count.
+        c.layers = vec![Layer { shape: Shape::Dot { size: 4.into() }, ..Layer::default() }, Layer { visible: false, ..Layer::default() }].into();
+        assert_eq!(part_at(&c, 0, 0, 0), Some((Part::Layers, 0)));
+        c.dot.enabled = false;
+        c.layers = Default::default();
+        assert_eq!(part_at(&c, 0, 0, 0), None, "the gap");
     }
 }
