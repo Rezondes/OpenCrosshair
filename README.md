@@ -9,7 +9,8 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Hide while aiming (per profile): the crosshair disappears while the right mouse button is held; the lenses stay on
 - Movement feedback (per profile, off by default): the lines spread apart by a set number of pixels while moving (W, A, S, D) or firing (left mouse button) and ease back within about 100 ms when released; either trigger can be turned off. The keys are fixed, not bindable. The zoom lens shows the spread too; the editor preview does not
 - Custom image crosshairs: load a PNG (up to 256x256 px), scale it, combine it with the shapes
-- Layers (up to 16 per profile): extra crosses, dots, circles and rectangles drawn over the lines, dot, circle and image, each with its own name, color, outline, offset (up to 150 px), rotation and opacity. They scale and turn with the whole crosshair, can be hidden, reordered, duplicated and deleted, and are part of share codes (older codes load without layers)
+- Layers (up to 16 per profile): extra crosses, dots, circles, rectangles and pixel art drawn over the lines, dot, circle and image, each with its own name, color, outline, offset (up to 150 px), rotation and opacity. They scale and turn with the whole crosshair, can be hidden, reordered, duplicated and deleted, and are part of share codes (older codes load without layers)
+- Pixel art layers: paint a grid of up to 32x32 cells (left mouse button paints in the chosen color, right button erases, "Clear" empties it); each cell is drawn as a sharp square of 1 to 8 px. A full 32x32 picture adds about 7 KB to a share code
 - Templates: Classic, Small precise, Red dot, Cross + dot, T-shape, X, Circle dot, Sniper, Shotgun
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu; a switch by hotkey, tray or game shows the profile name below the crosshair for about a second (can be turned off)
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
@@ -110,7 +111,7 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 | `src/gui/chrome.rs` | Own title bar, resize edges, tab bar, toast |
 | `src/gui/profiles.rs` | Profile sidebar, templates, delete confirmation |
 | `src/gui/crosshair.rs` | Crosshair editor and preview |
-| `src/gui/layers.rs` | Layer list and layer settings on the crosshair page |
+| `src/gui/layers.rs` | Layer list, layer settings and pixel art editor on the crosshair page |
 | `src/gui/pages.rs` | Lens (zoom, invert, filter), hotkeys, share and general pages |
 | `src/theme.rs` | Design tokens, fonts, egui style, icon buttons and cards |
 | `DESIGN.md` | Design system: colours, type, spacing, shape, states, motion |

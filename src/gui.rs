@@ -46,6 +46,8 @@ pub struct App {
     autostart: Option<bool>,
     /// Layer selected in the layer editor; may point past the list after a profile switch.
     layer: usize,
+    /// Pixel art brush color.
+    paint: crate::config::Rgba,
     /// Started from autostart: hide once eframe has shown the window.
     start_hidden: bool,
 }
@@ -68,6 +70,7 @@ impl App {
             confirm_delete: None,
             autostart: None,
             layer: 0,
+            paint: [255, 255, 255, 255],
             start_hidden,
         }
     }

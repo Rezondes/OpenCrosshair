@@ -2,7 +2,7 @@
 
 use super::crosshair::outline;
 use super::{App, card_full, color, slider};
-use crate::config::{self, Crosshair, Layer, Shape};
+use crate::config::{self, Crosshair, Layer, PixelArt, Rgba, Shape};
 use crate::i18n::t;
 use crate::theme::{self, icon};
 use eframe::egui::{self, Align2, CursorIcon, Layout, Rect, RichText, Sense, Ui, vec2};
@@ -73,6 +73,9 @@ impl App {
         });
         if let Some(l) = c.layers.get_mut(self.layer) {
             layer_editor(ui, l);
+            if let Shape::Pixels(art) = &mut l.shape {
+                pixel_editor(ui, art, &mut self.paint);
+            }
         }
     }
 }
@@ -124,9 +127,25 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
                     slider(ui, t("Width", "Breite"), width, config::RECT_SIDE);
                     slider(ui, t("Height", "Höhe"), height, config::RECT_SIDE);
                 }
+                Shape::Pixels(art) => {
+                    ui.label(t("Cells", "Zellen")).on_hover_text(t("Width and height of the grid. Cells outside a smaller grid are lost.", "Breite und Höhe des Rasters. Zellen außerhalb eines kleineren Rasters gehen verloren."));
+                    ui.horizontal(|ui| {
+                        let (mut w, mut h) = (art.width, art.height);
+                        ui.add(egui::DragValue::new(&mut w).range(config::GRID_SIDE));
+                        ui.label("x");
+                        ui.add(egui::DragValue::new(&mut h).range(config::GRID_SIDE));
+                        if (w, h) != (art.width, art.height) {
+                            art.resize(w, h);
+                        }
+                    });
+                    ui.end_row();
+                    slider(ui, t("Pixel size", "Pixelgröße"), &mut art.pixel, config::PIXEL_SIZE);
+                }
             }
-            color(ui, t("Color", "Farbe"), &mut l.color);
-            outline(ui, &mut l.outline);
+            if !matches!(l.shape, Shape::Pixels(_)) {
+                color(ui, t("Color", "Farbe"), &mut l.color);
+                outline(ui, &mut l.outline);
+            }
             ui.label(t("Offset X / Y", "Versatz X / Y")).on_hover_text(t(
                 "Moves the layer away from the crosshair center, in pixels. Scales and turns with the whole crosshair.",
                 "Verschiebt die Ebene von der Crosshair-Mitte, in Pixeln. Skaliert und dreht sich mit dem ganzen Crosshair.",
@@ -146,5 +165,50 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
             ui.add(egui::Slider::new(&mut l.opacity, 0.0..=1.0));
             ui.end_row();
         });
+    });
+}
+
+/// Grid editor for a pixel art layer: the left button paints, the right one erases.
+fn pixel_editor(ui: &mut Ui, art: &mut PixelArt, paint: &mut Rgba) {
+    card_full(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(theme::section_title(t("Pixel art", "Pixelbild")));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Clear", "Leeren")).on_hover_text(t("Clears every cell.", "Leert alle Zellen.")).clicked() {
+                    art.set_rgba(&vec![0; art.rgba().len()]);
+                }
+                ui.color_edit_button_srgba_unmultiplied(paint);
+                ui.label(t("Paint", "Farbe"));
+            });
+        });
+        ui.label(RichText::new(t("Left button paints, right button erases.", "Linke Maustaste malt, rechte radiert.")).small().color(theme::TEXT_MUTED));
+        ui.add_space(theme::SP_1);
+        let (w, h) = (art.width as usize, art.height as usize);
+        let cell = (ui.available_width() / w.max(h) as f32).floor().clamp(4.0, 20.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(cell * w as f32, cell * h as f32), Sense::click_and_drag());
+        let mut cells = art.rgba();
+        let (pos, primary, secondary) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down(), i.pointer.secondary_down()));
+        // Held down on the grid and dragged across it, like a brush.
+        if resp.is_pointer_button_down_on()
+            && let Some(pos) = pos.filter(|p| rect.contains(*p))
+            && let Some(want) = if primary { Some(*paint) } else if secondary { Some([0; 4]) } else { None }
+        {
+            let x = (((pos.x - rect.left()) / cell) as usize).min(w - 1);
+            let y = (((pos.y - rect.top()) / cell) as usize).min(h - 1);
+            let i = (y * w + x) * 4;
+            if cells[i..i + 4] != want {
+                cells[i..i + 4].copy_from_slice(&want);
+                art.set_rgba(&cells);
+            }
+        }
+        let painter = ui.painter_at(rect);
+        for (i, c) in cells.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let r = Rect::from_min_size(rect.min + vec2(x as f32 * cell, y as f32 * cell), vec2(cell, cell));
+            // A checkerboard shows through clear and see-through cells.
+            painter.rect_filled(r, 0, if (x + y) % 2 == 0 { theme::RAISED } else { theme::LINE });
+            painter.rect_filled(r, 0, egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
+        }
+        resp.on_hover_cursor(CursorIcon::Crosshair);
     });
 }

@@ -2,7 +2,7 @@
 //! Output is tiny-skia's premultiplied RGBA.
 
 use crate::config::{ColorGrade, ColorVision, Crosshair, DotShape, Layer, Lens, LensShape, Outline, Rgba, Shape, Sonar};
-use tiny_skia::{FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use tiny_skia::{ColorU8, FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 fn paint(c: Rgba) -> Paint<'static> {
     let mut p = Paint::default();
@@ -132,26 +132,39 @@ fn draw_layers(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
 /// pixmap that just holds it.
 fn layer(l: &Layer, turn: f32) -> Pixmap {
     let rotation = (l.rotation + turn).rem_euclid(360.0);
-    match l.shape {
+    if let Some(part) = l.part() {
+        return crosshair(&Crosshair { rotation, ..part });
+    }
+    let ext = (l.shape_reach() as f32 * 1.42).ceil() as i32 + 2;
+    let mut pm = Pixmap::new(2 * ext as u32 + 1, 2 * ext as u32 + 1).expect("layer sizes are clamped");
+    // Each side parity-centered, so the edges stay sharp unturned.
+    let at = |w: u32, h: u32| Transform::from_rotate(rotation).post_translate(ext as f32 + parity_offset(w), ext as f32 + parity_offset(h));
+    match &l.shape {
         Shape::Rect { width, height } => {
-            let ext = (l.shape_reach() as f32 * 1.42).ceil() as i32 + 2;
-            let mut pm = Pixmap::new(2 * ext as u32 + 1, 2 * ext as u32 + 1).expect("layer sizes are clamped");
-            // Each side parity-centered, so the edges stay sharp unturned.
-            let at = Transform::from_rotate(rotation).post_translate(ext as f32 + parity_offset(width), ext as f32 + parity_offset(height));
-            let (w, h) = (width as f32 / 2.0, height as f32 / 2.0);
+            let (w, h) = (*width as f32 / 2.0, *height as f32 / 2.0);
             let r = [-w, -h, w, h];
             if let Some(ow) = outline_width(&l.outline)
                 && let Some(o) = grow(r, ow)
             {
-                pm.fill_rect(o, &paint(l.outline.color), at, None);
+                pm.fill_rect(o, &paint(l.outline.color), at(*width, *height), None);
             }
             if let Some(f) = grow(r, 0.0) {
-                pm.fill_rect(f, &paint(l.color), at, None);
+                pm.fill_rect(f, &paint(l.color), at(*width, *height), None);
             }
-            pm
         }
-        _ => crosshair(&Crosshair { rotation, ..l.part().expect("cross, dot and circle have a part") }),
+        Shape::Pixels(art) => {
+            // One pixel per cell, scaled up with nearest: every cell stays a sharp square.
+            let mut cells = Pixmap::new(art.width, art.height).expect("grid is clamped");
+            for (px, c) in cells.pixels_mut().iter_mut().zip(art.rgba().as_chunks::<4>().0) {
+                *px = ColorU8::from_rgba(c[0], c[1], c[2], c[3]).premultiply();
+            }
+            let p = art.pixel as f32;
+            let t = Transform::from_translate(-(art.width as f32) / 2.0, -(art.height as f32) / 2.0).post_scale(p, p).post_concat(at(art.width * art.pixel, art.height * art.pixel));
+            pm.draw_pixmap(0, 0, cells.as_ref(), &PixmapPaint { quality: FilterQuality::Nearest, ..PixmapPaint::default() }, t, None);
+        }
+        _ => {}
     }
+    pm
 }
 
 /// Whether a crosshair should switch to (or stay with) its inverted colors over a
@@ -692,6 +705,31 @@ mod tests {
         // Offset 300, arm end 400, outline 2: the last pixel is 701 past the middle one.
         assert_eq!(last - m, 701);
         assert!(last < pm.width() as i32 - 1, "room to spare");
+    }
+
+    #[test]
+    fn pixel_art_draws_each_cell_as_a_sharp_square() {
+        use crate::config::{Layer, PixelArt};
+        let (red, green, blue, clear) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]);
+        let art = |width, height, pixel, cells: &[[u8; 4]]| {
+            let mut a = PixelArt { width, height, pixel, ..PixelArt::default() };
+            a.set_rgba(&cells.concat());
+            Layer { shape: Shape::Pixels(a), ..Layer::default() }
+        };
+        // Even: 2 x 2 cells of 2 px, centered on the pixel corner.
+        let pm = crosshair(&only(vec![art(2, 2, 2, &[red, green, blue, clear])]));
+        let m = pm.width() as i32 / 2;
+        for (dx, dy, want) in [(-2, -2, red), (-1, -1, red), (0, -2, green), (1, -1, green), (-2, 0, blue), (-1, 1, blue), (0, 0, clear), (1, 1, clear)] {
+            assert_eq!(px(&pm, m + dx, m + dy), want, "at {dx},{dy}");
+        }
+        for (dx, dy) in [(2, 0), (-3, -2), (0, -3), (-1, 2)] {
+            assert_eq!(px(&pm, m + dx, m + dy)[3], 0, "outside at {dx},{dy}");
+        }
+        // Odd: 3 x 1 cells of 1 px, centered on the middle pixel; half alpha premultiplied.
+        let pm = crosshair(&only(vec![art(3, 1, 1, &[red, [255, 255, 255, 128], blue])]));
+        let m = pm.width() as i32 / 2;
+        assert_eq!([px(&pm, m - 1, m), px(&pm, m, m), px(&pm, m + 1, m)], [red, [128, 128, 128, 128], blue]);
+        assert_eq!((px(&pm, m - 2, m)[3], px(&pm, m + 2, m)[3], px(&pm, m, m - 1)[3]), (0, 0, 0));
     }
 
     const SCREEN: (i32, i32) = (1280, 720);

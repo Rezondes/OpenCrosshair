@@ -65,6 +65,9 @@ pub const LAYER_SIZE: RangeInclusive<u32> = 0..=100;
 /// Rectangle width and height.
 pub const RECT_SIDE: RangeInclusive<u32> = 1..=200;
 pub const LAYER_OFFSET: RangeInclusive<i32> = -150..=150;
+/// Pixel art cells per side, and screen pixels per cell.
+pub const GRID_SIDE: RangeInclusive<u32> = 1..=32;
+pub const PIXEL_SIZE: RangeInclusive<u32> = 1..=8;
 
 fn finite_or(v: f32, d: f32) -> f32 {
     if v.is_finite() { v } else { d }
@@ -289,16 +292,65 @@ pub enum Shape {
     Ring { radius: u32, thickness: u32 },
     /// Filled, `width` by `height` pixels.
     Rect { width: u32, height: u32 },
+    /// Its own colors; the layer's color and outline do not apply.
+    Pixels(PixelArt),
+}
+
+/// A small picture of `width` by `height` cells, each drawn as a `pixel` by `pixel`
+/// square, centered on the layer.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct PixelArt {
+    pub width: u32,
+    pub height: u32,
+    /// Screen pixels per cell side, at scale 1.
+    pub pixel: u32,
+    /// `width * height` RGBA cells (not premultiplied), row by row, base64: at most
+    /// 4 KB, so share codes stay short. `sanitize` clears cells that do not fit the grid.
+    pub cells: String,
+}
+
+impl Default for PixelArt {
+    fn default() -> Self {
+        Self { width: 8, height: 8, pixel: 2, cells: STANDARD.encode([0u8; 8 * 8 * 4]) }
+    }
+}
+
+impl PixelArt {
+    /// The cells as RGBA bytes, row by row; all clear if they do not fit the grid.
+    /// Call on a sanitized grid only.
+    pub fn rgba(&self) -> Vec<u8> {
+        let n = self.width as usize * self.height as usize * 4;
+        STANDARD.decode(&self.cells).ok().filter(|b| b.len() == n).unwrap_or_else(|| vec![0; n])
+    }
+
+    pub fn set_rgba(&mut self, rgba: &[u8]) {
+        self.cells = STANDARD.encode(rgba);
+    }
+
+    /// Changes the grid size, keeping the cells that still fit, from the top left.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let (old, w) = (self.rgba(), self.width as usize);
+        let mut cells = vec![0; width as usize * height as usize * 4];
+        for y in 0..height.min(self.height) as usize {
+            let n = width.min(self.width) as usize * 4;
+            let (from, to) = (y * w * 4, y * width as usize * 4);
+            cells[to..to + n].copy_from_slice(&old[from..from + n]);
+        }
+        (self.width, self.height) = (width, height);
+        self.set_rgba(&cells);
+    }
 }
 
 impl Shape {
     /// One of each kind, at its starting size.
-    pub fn kinds() -> [Shape; 4] {
+    pub fn kinds() -> [Shape; 5] {
         [
             Shape::Cross { length: 6, thickness: 2, gap: 3 },
             Shape::Dot { size: 4 },
             Shape::Ring { radius: 10, thickness: 1 },
             Shape::Rect { width: 10, height: 4 },
+            Shape::Pixels(PixelArt::default()),
         ]
     }
 
@@ -308,6 +360,7 @@ impl Shape {
             Shape::Dot { .. } => t("Dot", "Punkt"),
             Shape::Ring { .. } => t("Circle", "Kreis"),
             Shape::Rect { .. } => t("Rectangle", "Rechteck"),
+            Shape::Pixels(_) => t("Pixel art", "Pixelbild"),
         }
     }
 }
@@ -358,14 +411,15 @@ impl Layer {
             Shape::Cross { length, thickness, gap } => Some(Crosshair { lines: Lines { enabled: true, length, thickness, gap, t_style: false, color, outline }, ..off }),
             Shape::Dot { size } => Some(Crosshair { dot: Dot { enabled: true, size, shape: DotShape::Circle, color, outline }, ..off }),
             Shape::Ring { radius, thickness } => Some(Crosshair { ring: Ring { enabled: true, radius, thickness, color, outline }, ..off }),
-            Shape::Rect { .. } => None,
+            Shape::Rect { .. } | Shape::Pixels(_) => None,
         }
     }
 
     /// Distance from the layer's center to its farthest pixel at scale 1, unturned.
     pub fn shape_reach(&self) -> u32 {
-        match self.shape {
-            Shape::Rect { width, height } => width.max(height).div_ceil(2) + self.outline.width(),
+        match &self.shape {
+            Shape::Rect { width, height } => (*width).max(*height).div_ceil(2) + self.outline.width(),
+            Shape::Pixels(a) => (a.width.max(a.height) * a.pixel).div_ceil(2),
             _ => self.part().map_or(0, |c| c.reach()),
         }
     }
@@ -393,6 +447,7 @@ impl Layer {
                 px(width, 1);
                 px(height, 1);
             }
+            Shape::Pixels(a) => px(&mut a.pixel, 1),
         }
         px(&mut self.outline.thickness, 1);
     }
@@ -418,6 +473,14 @@ impl Layer {
             Shape::Rect { width, height } => {
                 *width = clamp_to(*width, &RECT_SIDE);
                 *height = clamp_to(*height, &RECT_SIDE);
+            }
+            Shape::Pixels(a) => {
+                a.width = clamp_to(a.width, &GRID_SIDE);
+                a.height = clamp_to(a.height, &GRID_SIDE);
+                a.pixel = clamp_to(a.pixel, &PIXEL_SIZE);
+                // Cells that do not fit the grid are cleared.
+                let cells = a.rgba();
+                a.set_rgba(&cells);
             }
         }
     }
@@ -970,7 +1033,7 @@ impl Crosshair {
             self.lines.color
         } else if self.dot.enabled {
             self.dot.color
-        } else if let Some(l) = self.layers.iter().find(|l| l.visible).filter(|_| !self.ring.enabled) {
+        } else if let Some(l) = self.layers.iter().find(|l| l.visible && !matches!(l.shape, Shape::Pixels(_))).filter(|_| !self.ring.enabled) {
             l.color
         } else {
             self.ring.color
@@ -1326,6 +1389,7 @@ mod tests {
             at(Shape::Dot { size: *DOT_SIZE.end() }),
             at(Shape::Ring { radius: *LAYER_SIZE.end(), thickness: *RING_THICKNESS.end() }),
             at(Shape::Rect { width: *RECT_SIDE.end(), height: *RECT_SIDE.start() }),
+            at(Shape::Pixels(PixelArt { width: *GRID_SIDE.end(), height: *GRID_SIDE.start(), pixel: *PIXEL_SIZE.end(), cells: STANDARD.encode([7u8; 32 * 4]) })),
         ];
         let before = c.clone();
         c.sanitize();
@@ -1385,6 +1449,23 @@ mod tests {
         assert_eq!((l.outline.thickness, l.name.chars().count()), (*OUTLINE.end(), 32));
         assert!(c.reach() as f32 * c.scale <= MAX_SCALED_REACH + 0.5, "scale capped: {}", c.scale);
         assert!(c.reach() as f32 <= MAX_SCALED_REACH, "a layer at every limit fits unscaled");
+    }
+
+    #[test]
+    fn pixel_art_keeps_its_cells_only_when_they_fit_the_grid() {
+        let mut art = PixelArt { width: 2, height: 1, ..PixelArt::default() };
+        art.set_rgba(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let shared = Crosshair { layers: vec![Layer { shape: Shape::Pixels(art.clone()), ..Layer::default() }], ..Crosshair::default() };
+        assert_eq!(Crosshair::from_share_code(&shared.to_share_code()).unwrap(), shared, "pixel art is shared");
+        let mut l = Layer { shape: Shape::Pixels(PixelArt { width: 999, height: 0, pixel: 99, ..art.clone() }), ..Layer::default() };
+        l.sanitize();
+        let Shape::Pixels(a) = &l.shape else { unreachable!() };
+        assert_eq!((a.width, a.height, a.pixel), (*GRID_SIDE.end(), 1, *PIXEL_SIZE.end()));
+        assert_eq!(a.rgba(), vec![0; 32 * 4], "cells of another size are cleared");
+        art.resize(3, 2);
+        assert_eq!(art.rgba(), [[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0], [0; 12]].concat(), "kept from the top left");
+        art.resize(1, 1);
+        assert_eq!(art.rgba(), [1, 2, 3, 4]);
     }
 
     #[test]
