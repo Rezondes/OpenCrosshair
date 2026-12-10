@@ -490,9 +490,19 @@ fn crosshair_editor(ui: &mut Ui, c: &mut Crosshair) {
         color(ui, t("Color", "Farbe"), &mut l.color);
         outline(ui, &mut l.outline);
     });
+    // Lines and dot share one center; mixed odd/even sizes cannot be both centered and sharp.
+    let parity_clash = c.lines.enabled && c.lines.length > 0 && c.dot.shape == DotShape::Square && c.lines.thickness % 2 != c.dot.size % 2;
     let d = &mut c.dot;
     section(ui, "dot", t("Center dot", "Mittelpunkt"), &mut d.enabled, |ui| {
         slider(ui, t("Size", "Größe"), &mut d.size, 1..=20);
+        if parity_clash {
+            ui.label("");
+            ui.small(t(
+                "Tip: pick an even size with even line thickness (odd with odd), or the dot gets soft edges.",
+                "Tipp: Bei gerader Liniendicke eine gerade Größe wählen (ungerade bei ungerader), sonst wird der Punkt an den Rändern weich.",
+            ));
+            ui.end_row();
+        }
         ui.label(t("Shape", "Form"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut d.shape, DotShape::Square, t("Square", "Eckig"));

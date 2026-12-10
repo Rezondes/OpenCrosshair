@@ -17,6 +17,22 @@ fn parity_offset(width: u32) -> f32 {
     if width % 2 == 1 { 0.5 } else { 0.0 }
 }
 
+/// One center for every part of the crosshair, so nothing sits half a pixel off.
+/// The lines pick it (they are the part where a soft edge shows most), then the dot,
+/// then the image. A dot of the other parity gets soft edges instead of an off-center
+/// position. Otherwise the pixel corner: the true screen center on even resolutions.
+fn origin_offset(c: &Crosshair) -> f32 {
+    if c.lines.enabled && c.lines.length > 0 {
+        parity_offset(c.lines.thickness)
+    } else if c.dot.enabled {
+        parity_offset(c.dot.size)
+    } else if c.image.size.0 > 0 {
+        parity_offset((c.image.size.0 as f32 * c.image.scale).round() as u32)
+    } else {
+        0.0
+    }
+}
+
 fn grow(r: [f32; 4], by: f32) -> Option<Rect> {
     Rect::from_ltrb(r[0] - by, r[1] - by, r[2] + by, r[3] + by)
 }
@@ -27,14 +43,13 @@ fn outline_width(o: &Outline) -> Option<f32> {
 
 /// Draws `c` with its center on pixel (`cx`, `cy`), ignoring `c.offset_*` and `c.opacity`.
 fn draw(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
-    let at = |w: u32| {
-        let o = parity_offset(w);
-        Transform::from_rotate(c.rotation).post_translate(cx as f32 + o, cy as f32 + o)
-    };
+    let o = origin_offset(c);
+    let at = Transform::from_rotate(c.rotation).post_translate(cx as f32 + o, cy as f32 + o);
 
-    // Arms as [left, top, right, bottom] relative to the center.
+    // Arms as [left, top, right, bottom] relative to the center. With a pixel-center
+    // origin the gap starts after the center pixel's half, hence the `o`.
     let l = &c.lines;
-    let (t, s, e) = (l.thickness as f32 / 2.0, l.gap as f32 + parity_offset(l.thickness), (l.gap + l.length) as f32 + parity_offset(l.thickness));
+    let (t, s, e) = (l.thickness as f32 / 2.0, l.gap as f32 + o, (l.gap + l.length) as f32 + o);
     let mut arms = vec![[s, -t, e, t], [-e, -t, -s, t], [-t, s, t, e]];
     if !l.t_style {
         arms.push([-t, -e, t, -s]);
@@ -56,30 +71,30 @@ fn draw(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
     if ring.enabled
         && let (Some(ow), Some(p)) = (outline_width(&ring.outline), &ring_path)
     {
-        pm.stroke_path(p, &paint(ring.outline.color), &ring_stroke(ring.thickness as f32 + 2.0 * ow), at(1), None);
+        pm.stroke_path(p, &paint(ring.outline.color), &ring_stroke(ring.thickness as f32 + 2.0 * ow), at, None);
     }
     if lines_on && let Some(ow) = outline_width(&l.outline) {
         for r in arms.iter().filter_map(|a| grow(*a, ow)) {
-            pm.fill_rect(r, &paint(l.outline.color), at(l.thickness), None);
+            pm.fill_rect(r, &paint(l.outline.color), at, None);
         }
     }
     if dot.enabled
         && let Some(ow) = outline_width(&dot.outline)
         && let Some(p) = dot_path(ow)
     {
-        pm.fill_path(&p, &paint(dot.outline.color), FillRule::Winding, at(dot.size), None);
+        pm.fill_path(&p, &paint(dot.outline.color), FillRule::Winding, at, None);
     }
 
     if ring.enabled && let Some(p) = &ring_path {
-        pm.stroke_path(p, &paint(ring.color), &ring_stroke(ring.thickness as f32), at(1), None);
+        pm.stroke_path(p, &paint(ring.color), &ring_stroke(ring.thickness as f32), at, None);
     }
     if lines_on {
         for r in arms.iter().filter_map(|a| grow(*a, 0.0)) {
-            pm.fill_rect(r, &paint(l.color), at(l.thickness), None);
+            pm.fill_rect(r, &paint(l.color), at, None);
         }
     }
     if dot.enabled && let Some(p) = dot_path(0.0) {
-        pm.fill_path(&p, &paint(dot.color), FillRule::Winding, at(dot.size), None);
+        pm.fill_path(&p, &paint(dot.color), FillRule::Winding, at, None);
     }
 }
 
@@ -93,10 +108,8 @@ fn draw_image(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
     // Whole-number scales stay pixel-sharp.
     let quality = if s.fract() == 0.0 && c.rotation == 0.0 { FilterQuality::Nearest } else { FilterQuality::Bicubic };
     let (w, h) = (img.width() as f32, img.height() as f32);
-    // Odd drawn sizes center on a pixel center, like the vector parts.
-    let half_px = |v: f32| if (v * s).round() as i32 % 2 == 1 { 0.5 } else { 0.0 };
-    let (ox, oy) = (half_px(w), half_px(h));
-    let t = Transform::from_translate(-w / 2.0, -h / 2.0).post_scale(s, s).post_rotate(c.rotation).post_translate(cx as f32 + ox, cy as f32 + oy);
+    let o = origin_offset(c);
+    let t = Transform::from_translate(-w / 2.0, -h / 2.0).post_scale(s, s).post_rotate(c.rotation).post_translate(cx as f32 + o, cy as f32 + o);
     pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality, ..PixmapPaint::default() }, t, None);
 }
 
@@ -240,15 +253,59 @@ mod tests {
     fn crosshair_center_and_arms() {
         let mut c = Crosshair::default();
         c.lines.outline.enabled = false;
+        c.lines.thickness = 1; // odd: centered on the middle pixel, like the 1 px dot
         c.dot.enabled = true;
         c.dot.size = 1;
         c.dot.color = [255, 0, 0, 255];
         let pm = crosshair(&c);
         let m = pm.width() as i32 / 2;
         assert_eq!(px(&pm, m, m), [255, 0, 0, 255], "dot sits on the middle pixel");
-        // Default lines: gap 4, length 8, thickness 2 (even, so on pixel corner).
+        // Lines: gap 4 after the middle pixel, length 8.
         assert_eq!(px(&pm, m + 4 + 3, m), [0, 255, 0, 255], "right arm is solid");
         assert_eq!(px(&pm, m + 2, m)[3], 0, "gap is empty");
+    }
+
+    /// Alpha-weighted center of the pixels matching `pick`, in pixmap coordinates.
+    fn centroid(pm: &Pixmap, pick: impl Fn([u8; 4]) -> bool) -> (f32, f32) {
+        let (mut sx, mut sy, mut sw) = (0.0, 0.0, 0.0);
+        for y in 0..pm.height() as i32 {
+            for x in 0..pm.width() as i32 {
+                let p = px(pm, x, y);
+                if p[3] > 0 && pick(p) {
+                    let w = p[3] as f32;
+                    (sx, sy, sw) = (sx + (x as f32 + 0.5) * w, sy + (y as f32 + 0.5) * w, sw + w);
+                }
+            }
+        }
+        (sx / sw, sy / sw)
+    }
+
+    #[test]
+    fn all_parts_share_one_center() {
+        // Lines of even thickness, an even circle dot and a ring: the reported case.
+        let mut c = Crosshair::default();
+        c.lines = crate::config::Lines { thickness: 2, gap: 20, length: 8, outline: Outline { enabled: false, ..Outline::default() }, ..Default::default() };
+        c.dot = crate::config::Dot { enabled: true, size: 8, shape: DotShape::Circle, color: [255, 0, 226, 255], ..Default::default() };
+        c.dot.outline.enabled = false;
+        c.ring = crate::config::Ring { enabled: true, radius: 5, thickness: 1, color: [0, 0, 255, 255], ..Default::default() };
+        let pm = crosshair(&c);
+        let corner = (pm.width() / 2) as f32; // left/top edge of the middle pixel
+        // Anti-aliasing leaves a few hundredths; the bug was half a pixel.
+        let near = |(x, y): (f32, f32), at: f32| (x - at).abs() < 0.05 && (y - at).abs() < 0.05;
+        assert!(near(centroid(&pm, |p| p[1] == 255 && p[0] == 0), corner), "lines");
+        assert!(near(centroid(&pm, |p| p[0] > 0 && p[1] == 0), corner), "dot");
+        let r = centroid(&pm, |p| p[2] > 0 && p[0] == 0 && p[1] == 0);
+        assert!(near(r, corner), "ring {r:?} vs {corner}");
+
+        // Odd lines with an even square dot: the dot follows the lines' pixel center.
+        c.lines.thickness = 1;
+        c.dot.shape = DotShape::Square;
+        c.ring.enabled = false;
+        let pm = crosshair(&c);
+        let middle = (pm.width() / 2) as f32 + 0.5; // center of the middle pixel
+        let d = centroid(&pm, |p| p[0] > 0 && p[1] == 0);
+        assert!(near(d, middle), "dot follows the lines: {d:?} vs {middle}");
+        assert!(near(centroid(&pm, |p| p[1] == 255 && p[0] == 0), middle), "lines");
     }
 
     #[test]
@@ -310,6 +367,7 @@ mod tests {
         let cfg = Config::default(); // zoom 3x, radius 150
         let mut c = Crosshair::default();
         c.lines.outline.enabled = false;
+        c.lines.thickness = 1;
         c.dot = crate::config::Dot { enabled: true, size: 1, color: [255, 0, 0, 255], ..Default::default() };
         c.dot.outline.enabled = false;
         let cross = crosshair(&c);
@@ -322,8 +380,9 @@ mod tests {
             assert_eq!(px(&out, m + d, m), [255, 0, 0, 255], "1 px dot becomes a 3x3 block, centered");
         }
         assert_eq!(px(&out, m + 2, m), [100, 100, 100, 255], "background next to the block");
-        // Right arm: gap 4 + length 8 at 3x covers about 11..35 px out, thickness 2 at 3x covers 6 rows.
+        // Right arm: screen pixels 5..=12 out, at 3x output pixels 14..=37.
         assert_eq!(px(&out, m + 20, m), [0, 255, 0, 255], "arm is magnified");
-        assert_eq!(px(&out, m + 37, m), [100, 100, 100, 255], "arm ends at 3x its length");
+        assert_eq!(px(&out, m + 37, m), [0, 255, 0, 255], "arm reaches 3x its length");
+        assert_eq!(px(&out, m + 38, m), [100, 100, 100, 255], "and ends there");
     }
 }
