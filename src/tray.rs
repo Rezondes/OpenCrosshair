@@ -123,10 +123,13 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
             ID_OPEN => shared.show_settings(),
             ID_TOGGLE => shared.lock().visible = !visible,
             ID_QUIT => quit(shared),
-            c if c >= ID_PROFILE && c - ID_PROFILE < names.len() => {
+            c if c >= ID_PROFILE => {
+                // Checked against the live list: the menu's snapshot may be stale.
                 let mut st = shared.lock();
-                st.cfg.active = c - ID_PROFILE;
-                st.mark_changed();
+                if c - ID_PROFILE < st.cfg.profiles.len() {
+                    st.cfg.active = c - ID_PROFILE;
+                    st.mark_changed();
+                }
             }
             _ => {}
         }
