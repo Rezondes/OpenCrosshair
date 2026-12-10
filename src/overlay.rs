@@ -114,14 +114,62 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
     unsafe { DefWindowProcW(h, m, wp, lp) }
 }
 
+/// A top-down 32-bit bitmap selected into its own memory DC, resized on demand.
+struct Dib {
+    screen: HDC,
+    mem: HDC,
+    bits: *mut u8,
+    side: i32,
+}
+
+impl Dib {
+    fn new() -> Self {
+        unsafe {
+            let screen = GetDC(null_mut());
+            Self { screen, mem: CreateCompatibleDC(screen), bits: null_mut(), side: 0 }
+        }
+    }
+
+    /// Makes the bitmap `side` x `side`. False when GDI is out of memory; the old
+    /// bitmap then stays, so callers skip a frame instead of touching a null buffer.
+    fn ensure(&mut self, side: i32) -> bool {
+        if side == self.side {
+            return true;
+        }
+        unsafe {
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = side;
+            bi.bmiHeader.biHeight = -side; // top-down
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            let mut bits = null_mut();
+            let dib = CreateDIBSection(self.screen, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if dib.is_null() {
+                return false;
+            }
+            // Select the new bitmap first: GDI must not delete one still selected.
+            // The first swap hands back the DC's stock bitmap, which is not ours to delete.
+            let old = SelectObject(self.mem, dib);
+            if self.side != 0 {
+                DeleteObject(old);
+            }
+            self.bits = bits as *mut u8;
+            self.side = side;
+        }
+        true
+    }
+
+    /// BGRA pixels, `side * side * 4` bytes.
+    fn pixels(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.side * self.side * 4) as usize) }
+    }
+}
+
 /// Click-through, always-on-top window showing a premultiplied pixmap.
 struct LayeredWindow {
     hwnd: HWND,
-    screen: HDC,
-    mem: HDC,
-    dib: HBITMAP,
-    bits: *mut u8,
-    side: i32,
+    dib: Dib,
     shown: bool,
 }
 
@@ -146,8 +194,7 @@ impl LayeredWindow {
                 hinst,
                 null_mut(),
             );
-            let screen = GetDC(null_mut());
-            Self { hwnd, screen, mem: CreateCompatibleDC(screen), dib: null_mut(), bits: null_mut(), side: 0, shown: false }
+            Self { hwnd, dib: Dib::new(), shown: false }
         }
     }
 
@@ -158,27 +205,16 @@ impl LayeredWindow {
     /// Shows `pm` (square) with its top-left corner at screen (`x`, `y`).
     fn present(&mut self, pm: &Pixmap, x: i32, y: i32) {
         let side = pm.width() as i32;
+        if !self.dib.ensure(side) {
+            return;
+        }
+        for (d, s) in self.dib.pixels().chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+        }
         unsafe {
-            if side != self.side {
-                let mut bits = null_mut();
-                let dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-                if dib.is_null() {
-                    return; // out of GDI memory: skip this frame, keep the old bitmap
-                }
-                if !self.dib.is_null() {
-                    DeleteObject(self.dib);
-                }
-                self.dib = dib;
-                SelectObject(self.mem, self.dib);
-                self.bits = bits as *mut u8;
-                self.side = side;
-            }
-            let dst = std::slice::from_raw_parts_mut(self.bits, (side * side * 4) as usize);
-            for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-                d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
-            }
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            UpdateLayeredWindow(self.hwnd, self.screen, &POINT { x, y }, &SIZE { cx: side, cy: side }, self.mem, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
+            let size = SIZE { cx: side, cy: side };
+            UpdateLayeredWindow(self.hwnd, self.dib.screen, &POINT { x, y }, &size, self.dib.mem, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
             if !self.shown {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 self.shown = true;
@@ -198,54 +234,26 @@ impl LayeredWindow {
     }
 }
 
-fn bitmap_info(side: i32) -> BITMAPINFO {
-    let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
-    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    bi.bmiHeader.biWidth = side;
-    bi.bmiHeader.biHeight = -side; // top-down
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi
-}
-
 /// GDI screen grab of a square around a point.
 // ponytail: BitBlt waits for the next DWM frame (about one refresh), which also paces the lens loop.
 // Switch to DXGI Desktop Duplication if lens latency ever matters more than code size.
 struct Capture {
-    screen: HDC,
-    mem: HDC,
-    bits: *const u8,
-    side: i32,
+    dib: Dib,
 }
 
 impl Capture {
     fn new() -> Self {
-        unsafe {
-            let screen = GetDC(null_mut());
-            Self { screen, mem: CreateCompatibleDC(screen), bits: std::ptr::null(), side: 0 }
-        }
+        Self { dib: Dib::new() }
     }
 
     /// BGRA pixels of the `side` x `side` square centered on (`cx`, `cy`),
     /// or `None` when GDI cannot allocate the buffer.
     fn grab(&mut self, cx: i32, cy: i32, side: i32) -> Option<&[u8]> {
-        unsafe {
-            if side != self.side {
-                let mut bits = null_mut();
-                let dib = CreateDIBSection(self.screen, &bitmap_info(side), DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-                if dib.is_null() {
-                    return None;
-                }
-                let old = SelectObject(self.mem, dib);
-                if self.side != 0 {
-                    DeleteObject(old);
-                }
-                self.bits = bits as *const u8;
-                self.side = side;
-            }
-            BitBlt(self.mem, 0, 0, side, side, self.screen, cx - side / 2, cy - side / 2, SRCCOPY);
-            Some(std::slice::from_raw_parts(self.bits, (side * side * 4) as usize))
+        if !self.dib.ensure(side) {
+            return None;
         }
+        unsafe { BitBlt(self.dib.mem, 0, 0, side, side, self.dib.screen, cx - side / 2, cy - side / 2, SRCCOPY) };
+        Some(self.dib.pixels())
     }
 }
 
@@ -458,6 +466,25 @@ pub fn run(shared: Arc<Shared>) {
 mod tests {
     use super::*;
     use crate::config::Crosshair;
+
+    fn gdi_objects() -> u32 {
+        use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources};
+        unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) }
+    }
+
+    #[test]
+    fn resizing_the_window_frees_old_bitmaps() {
+        let mut win = LayeredWindow::new("leak test");
+        let (small, big) = (Pixmap::new(11, 11).unwrap(), Pixmap::new(21, 21).unwrap());
+        win.present(&small, 0, 0);
+        let before = gdi_objects();
+        for _ in 0..100 {
+            win.present(&big, 0, 0);
+            win.present(&small, 0, 0);
+        }
+        assert!(gdi_objects() <= before + 2, "GDI objects grew from {before} to {}", gdi_objects());
+        win.hide();
+    }
 
     #[test]
     fn gui_edit_keeps_a_profile_switch_made_meanwhile() {
