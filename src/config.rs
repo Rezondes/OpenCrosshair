@@ -710,6 +710,8 @@ pub struct Crosshair {
     /// hold one as `game`.
     #[serde(alias = "game", deserialize_with = "one_or_many_games")]
     pub games: Vec<String>,
+    /// The next / previous profile keys pass this profile by. Not shared.
+    pub skip_cycle: bool,
     /// Older configs and codes: every color followed the background. `sanitize` turns
     /// this into each color's own `adaptive` flag and clears it; never written.
     #[serde(skip_serializing)]
@@ -737,6 +739,7 @@ impl Default for Crosshair {
             ring: Ring::default(),
             image: ImageLayer::default(),
             games: Vec::new(),
+            skip_cycle: false,
             adaptive_color: false,
             hide_while_aiming: false,
             spread: Spread::default(),
@@ -1511,7 +1514,7 @@ impl Crosshair {
     /// The crosshair as it leaves this machine: the game binding and the lens look are personal.
     /// Also applied to whatever comes in.
     pub fn shareable(&self) -> Crosshair {
-        Crosshair { games: Vec::new(), lenses: None, ..self.clone() }
+        Crosshair { games: Vec::new(), skip_cycle: false, lenses: None, ..self.clone() }
     }
 
     pub fn to_share_code(&self) -> String {
@@ -1660,6 +1663,22 @@ impl Config {
             Some(a) if a > i => Some(a - 1),
             a => a,
         };
+    }
+
+    /// Swaps profiles `a` and `b` (both in range); the same profiles stay active and
+    /// chosen for `after_game`.
+    pub fn swap_profiles(&mut self, a: usize, b: usize) {
+        self.profiles.swap(a, b);
+        for i in [Some(&mut self.active), self.after_game.as_mut()].into_iter().flatten() {
+            *i = if *i == a { b } else if *i == b { a } else { *i };
+        }
+    }
+
+    /// The profile the next (`forward`) or previous profile key goes to: the nearest one
+    /// that is not passed by (`Crosshair::skip_cycle`), else the active one.
+    pub fn cycled_profile(&self, forward: bool) -> usize {
+        let n = self.profiles.len();
+        (1..n).map(|k| if forward { (self.active + k) % n } else { (self.active + n - k) % n }).find(|&i| !self.profiles[i].skip_cycle).unwrap_or(self.active)
     }
 
     pub fn crosshair(&self) -> &Crosshair {
@@ -1858,6 +1877,33 @@ mod tests {
         assert_eq!(cfg.crosshair().name, "B");
         cfg.remove_profile(0);
         assert_eq!(cfg.profiles.len(), 1, "the last profile stays");
+    }
+
+    #[test]
+    fn cycling_passes_marked_profiles_by() {
+        let mut cfg = Config::default();
+        for n in ["B", "C", "D"] {
+            cfg.add_profile(Crosshair { name: n.into(), ..Crosshair::default() });
+        }
+        cfg.active = 0;
+        cfg.profiles[1].skip_cycle = true;
+        assert_eq!(cfg.cycled_profile(true), 2, "B passed by");
+        assert_eq!(cfg.cycled_profile(false), 3, "wraps around backwards");
+        cfg.active = 1; // a passed profile picked by hand still cycles on
+        assert_eq!((cfg.cycled_profile(true), cfg.cycled_profile(false)), (2, 0));
+        cfg.profiles.iter_mut().for_each(|p| p.skip_cycle = true);
+        assert_eq!(cfg.cycled_profile(true), 1, "all passed: stays");
+    }
+
+    #[test]
+    fn moving_a_profile_keeps_what_is_active_and_after_a_game() {
+        let mut cfg = Config::default();
+        cfg.add_profile(Crosshair { name: "B".into(), ..Crosshair::default() });
+        cfg.add_profile(Crosshair { name: "C".into(), ..Crosshair::default() });
+        (cfg.active, cfg.after_game) = (1, Some(2));
+        cfg.swap_profiles(1, 2);
+        assert_eq!((cfg.crosshair().name.as_str(), cfg.after_game), ("B", Some(1)));
+        assert_eq!(cfg.profiles[cfg.after_game.unwrap()].name, "C");
     }
 
     #[test]
@@ -2123,8 +2169,10 @@ mod tests {
 
     #[test]
     fn shareable_drops_only_the_personal_parts() {
-        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], lenses: Some(LensLook::default()), ..Crosshair::default() };
-        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), lenses: None, ..c.clone() });
+        let c = Crosshair { name: "Mine".into(), games: vec!["cs2.exe".into()], skip_cycle: true, lenses: Some(LensLook::default()), ..Crosshair::default() };
+        assert_eq!(c.shareable(), Crosshair { games: Vec::new(), skip_cycle: false, lenses: None, ..c.clone() });
+        let code = Crosshair::from_share_code(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(code, c.shareable(), "nothing personal comes in either");
     }
 
     #[test]

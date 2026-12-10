@@ -51,6 +51,8 @@ pub struct App {
     /// Profile the delete confirmation is open for. Fixed when it opens, so a
     /// profile switch (F6/F7, tray) meanwhile cannot change what gets deleted.
     confirm_delete: Option<usize>,
+    /// The sidebar's filter by name (shown with many profiles).
+    profile_filter: String,
     autostart: Option<bool>,
     /// Layer selected in the layer editor; may point past the list after a profile switch.
     layer: usize,
@@ -95,6 +97,7 @@ impl App {
             bound: cfg.hotkeys(),
             clash: None,
             confirm_delete: None,
+            profile_filter: String::new(),
             autostart: None,
             layer: 0,
             paint: [255, 255, 255, 255],

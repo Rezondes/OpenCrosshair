@@ -99,12 +99,11 @@ fn hotkeys(st: &mut State, keys: &mut Keys, settings_focused: bool) -> bool {
     if fired(&h.toggle_hide_from_capture) {
         st.flip_hide_from_capture();
     }
-    let n = st.cfg.profiles.len();
     if fired(&h.next_profile) {
-        st.switch_profile((st.cfg.active + 1) % n);
+        st.switch_profile(st.cfg.cycled_profile(true));
     }
     if fired(&h.prev_profile) {
-        st.switch_profile((st.cfg.active + n - 1) % n);
+        st.switch_profile(st.cfg.cycled_profile(false));
     }
     for (i, lens) in [zoom, invert, filter, motion].iter().enumerate() {
         st.lens_on[i] = lens_key(keys, lens, &all, m, &mut st.lens_latched[i], act);

@@ -23,6 +23,8 @@ const ID_TOGGLE: usize = 2;
 const ID_QUIT: usize = 3;
 const ID_SONAR: usize = 4;
 const ID_HIDE_FROM_CAPTURE: usize = 5;
+/// Below `ID_PROFILE`, which takes every id from there on.
+const ID_MORE_PROFILES: usize = 6;
 const ID_PROFILE: usize = 100;
 const MAX_MENU_PROFILES: usize = 40;
 
@@ -91,10 +93,11 @@ pub fn quit(shared: &Shared) -> ! {
 }
 
 fn show_menu(hwnd: HWND, shared: &Shared) {
-    let (visible, names, active, sonar, hidden_from_capture) = {
+    let (visible, names, more, active, sonar, hidden_from_capture) = {
         let st = shared.lock();
         let names: Vec<String> = st.cfg.profiles.iter().take(MAX_MENU_PROFILES).map(|p| p.name.clone()).collect();
-        (st.visible, names, st.cfg.active, st.cfg.sonar.enabled, st.cfg.hide_from_capture)
+        let more = st.cfg.profiles.len() > MAX_MENU_PROFILES;
+        (st.visible, names, more, st.cfg.active, st.cfg.sonar.enabled, st.cfg.hide_from_capture)
     };
     let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
     unsafe {
@@ -111,6 +114,10 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
             // A single & would underline the next letter.
             AppendMenuW(profiles, MF_STRING | check(i == active), ID_PROFILE + i, wide(&name.replace('&', "&&")).as_ptr());
         }
+        if more {
+            AppendMenuW(profiles, MF_SEPARATOR, 0, null());
+            AppendMenuW(profiles, MF_STRING, ID_MORE_PROFILES, wide(t("More...", "Weitere...")).as_ptr());
+        }
         AppendMenuW(menu, MF_POPUP, profiles as usize, wide(t("Profile", "Profil")).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, ID_QUIT, wide(t("Quit", "Beenden")).as_ptr());
@@ -124,7 +131,7 @@ fn show_menu(hwnd: HWND, shared: &Shared) {
         DestroyMenu(menu);
 
         match cmd {
-            ID_OPEN => shared.show_settings(),
+            ID_OPEN | ID_MORE_PROFILES => shared.show_settings(),
             ID_TOGGLE => shared.lock().visible = !visible,
             ID_QUIT => quit(shared),
             // Flipped live, not from the menu's snapshot: a hotkey may have changed it meanwhile.

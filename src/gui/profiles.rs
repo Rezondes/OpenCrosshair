@@ -6,6 +6,9 @@ use crate::i18n::t;
 use crate::theme::{self, icon};
 use eframe::egui::{self, Align2, CursorIcon, Id, Rect, RichText, Sense, Ui, vec2};
 
+/// With more profiles than this, the sidebar offers a filter by name.
+const FILTER_FROM: usize = 10;
+
 impl App {
     pub(super) fn profile_sidebar(&mut self, ui: &mut Ui, cfg: &mut Config) {
         ui.label(RichText::new(t("PROFILES", "PROFILE")).family(theme::display_family()).size(theme::SIZE_SECTION).color(theme::TEXT_MUTED));
@@ -31,8 +34,19 @@ impl App {
             });
         });
         ui.add_space(theme::SP_3);
+        // Many profiles: a filter by name. With few it is cleared, so no list stays filtered unseen.
+        if cfg.profiles.len() > FILTER_FROM {
+            ui.add(egui::TextEdit::singleline(&mut self.profile_filter).hint_text(t("Filter by name", "Nach Namen filtern")).desired_width(f32::INFINITY));
+            ui.add_space(theme::SP_2);
+        } else {
+            self.profile_filter.clear();
+        }
+        let filter = self.profile_filter.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - 44.0).show(ui, |ui| {
             for i in 0..cfg.profiles.len() {
+                if !filter.is_empty() && !cfg.profiles[i].name.to_lowercase().contains(&filter) {
+                    continue;
+                }
                 if self.profile_row(ui, cfg, i) {
                     cfg.active = i;
                     self.confirm_delete = None;
@@ -40,11 +54,20 @@ impl App {
             }
         });
         ui.add_space(theme::SP_1);
-        let can = cfg.profiles.len() > 1;
-        let tip = if can { t("Asks before deleting.", "Fragt vor dem Löschen nach.") } else { t("The last profile cannot be deleted.", "Das letzte Profil kann nicht gelöscht werden.") };
-        if ui.add_enabled_ui(can, |ui| theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete profile...", "Profil löschen..."))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-            self.confirm_delete = Some(cfg.active);
-        }
+        ui.horizontal(|ui| {
+            let (i, n) = (cfg.active, cfg.profiles.len());
+            if ui.add_enabled_ui(i > 0, |ui| theme::icon_only_button(ui, icon::UP, t("Move up", "Nach oben"))).inner.clicked() {
+                cfg.swap_profiles(i, i - 1);
+            }
+            if ui.add_enabled_ui(i + 1 < n, |ui| theme::icon_only_button(ui, icon::DOWN, t("Move down", "Nach unten"))).inner.clicked() {
+                cfg.swap_profiles(i, i + 1);
+            }
+            let can = n > 1;
+            let tip = if can { t("Asks before deleting.", "Fragt vor dem Löschen nach.") } else { t("The last profile cannot be deleted.", "Das letzte Profil kann nicht gelöscht werden.") };
+            if ui.add_enabled_ui(can, |ui| theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete profile...", "Profil löschen..."))).inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                self.confirm_delete = Some(cfg.active);
+            }
+        });
     }
 
     /// One profile row: hover fades in, the active one gets an accent tint and bar.

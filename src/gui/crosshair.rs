@@ -293,6 +293,13 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
         ));
         ui.vertical(|ui| games_editor(ui, &mut c.games));
         ui.end_row();
+        ui.label(t("Cycling", "Durchschalten"));
+        let keys_named = format!("{} / {}", input::hotkey_name(&keys.next_profile), input::hotkey_name(&keys.prev_profile));
+        ui.checkbox(&mut c.skip_cycle, format!("{} ({keys_named})", t("skip", "überspringen"))).on_hover_text(t(
+            "The next and previous profile keys pass this profile by. A game, the tray and this window still switch to it.",
+            "Die Tasten für nächstes und vorheriges Profil lassen dieses Profil aus. Ein Spiel, das Tray und dieses Fenster wechseln trotzdem dorthin.",
+        ));
+        ui.end_row();
         ui.label(t("Opacity", "Deckkraft"));
         ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
         ui.end_row();
