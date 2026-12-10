@@ -147,8 +147,11 @@ impl App {
         card_full(ui, |ui| {
             ui.label(theme::section_title(t("Import", "Importieren")));
             let prefix = config::SHARE_PREFIX;
-            let (paste, added) = (t("Paste a share code", "Share-Code"), t("or crosshair JSON. It is added as a new profile.", "oder Crosshair-JSON einfügen. Er wird als neues Profil angelegt."));
-            ui.label(RichText::new(format!("{paste} ({prefix}...) {added}")).color(theme::TEXT_MUTED));
+            let (paste, added) = (t("Paste a share code", "Share-Code"), t(
+                "a Counter-Strike crosshair code (CSGO-... or CS...) or crosshair JSON. It is added as a new profile. A Counter-Strike code is only approximated: static, sizes for a 1080p screen.",
+                "einen Counter-Strike-Crosshair-Code (CSGO-... oder CS...) oder Crosshair-JSON einfügen. Er wird als neues Profil angelegt. Ein Counter-Strike-Code wird nur angenähert: statisch, Größen für einen 1080p-Bildschirm.",
+            ));
+            ui.label(RichText::new(format!("{paste} ({prefix}...), {added}")).color(theme::TEXT_MUTED));
             ui.add(egui::TextEdit::multiline(&mut self.import_text).desired_rows(3).desired_width(f32::INFINITY).hint_text(format!("{prefix}...")));
             ui.horizontal(|ui| {
                 let ready = !self.import_text.trim().is_empty();

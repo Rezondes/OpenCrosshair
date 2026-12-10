@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod cs_code;
 mod gui;
 mod i18n;
 mod icon;

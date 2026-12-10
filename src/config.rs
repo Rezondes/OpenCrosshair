@@ -675,16 +675,21 @@ impl Crosshair {
         format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(json))
     }
 
-    /// Accepts a share code or plain JSON.
+    /// Accepts a share code, a Counter-Strike crosshair code or plain JSON.
     pub fn from_share_code(code: &str) -> Result<Self, String> {
         let code = code.trim();
         if code.len() > MAX_IMPORT_BYTES {
             return Err(t("Code is too long.", "Code ist zu lang.").into());
         }
+        if code.starts_with("CS") {
+            let mut c = crate::cs_code::decode(code)?;
+            c.sanitize();
+            return Ok(c);
+        }
         let json = match code.strip_prefix(SHARE_PREFIX) {
             Some(b64) => URL_SAFE_NO_PAD.decode(b64.trim()).map_err(|e| format!("{} {e}", t("Invalid code:", "Ungültiger Code:")))?,
             None if code.starts_with('{') => code.as_bytes().to_vec(),
-            None => return Err(format!("{} {SHARE_PREFIX}", t("The code must start with", "Der Code muss beginnen mit"))),
+            None => return Err(format!("{} {SHARE_PREFIX}, CSGO- {} CS", t("The code must start with", "Der Code muss beginnen mit"), t("or", "oder"))),
         };
         let mut c: Crosshair = serde_json::from_slice(&json).map_err(|e| format!("{} {e}", t("Invalid crosshair:", "Ungültiges Crosshair:")))?;
         c.game.clear();

@@ -12,6 +12,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu; a switch by hotkey, tray or game shows the profile name below the crosshair for about a second (can be turned off)
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
+- Counter-Strike crosshair codes (`CSGO-xxxxx-...` and the newer `CS...`) import as a new profile. The result is an approximation: CS styles become a static cross, circle or dot, split and dynamic settings are dropped, and sizes are converted for a 1080p screen (old CS:GO units at 2.25 px per unit, from memory of the game's formula, not measured)
 - Three lenses around the screen center, each a circle (radius up to 2000 px) or a rectangle with its own width and height, each on its own key (hold or toggle):
   - Zoom (1x to 10x); the crosshair is magnified with it, like a scope; while it is on, the mouse wheel changes the magnification; a key of its own steps it through 2x, 4x and 8x; smoothing: off (sharp pixels), sharp bilinear, bilinear, bicubic or FXAA (GPU only, the CPU fallback stays sharp)
   - Color inversion
@@ -87,6 +88,7 @@ Releases: pushing a tag like `v0.2.0` (matching the version in `Cargo.toml`) mak
 |---|---|
 | `src/main.rs` | Startup, single instance, settings window launch |
 | `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
+| `src/cs_code.rs` | Counter-Strike crosshair code decoder and its mapping onto a crosshair |
 | `src/render.rs` | Crosshair, image and CPU lens rendering (tiny-skia), lens shapes and sizes |
 | `src/state.rs` | State shared by overlay, settings window and tray (config, runtime flags) |
 | `src/overlay.rs` | Overlay thread: hotkeys, game detection, lens loop, autosave |
