@@ -498,6 +498,12 @@ impl Config {
         Bind::ALL.map(|b| self.hotkey(b))
     }
 
+    /// Appends `c` and makes it the active profile.
+    pub fn add_profile(&mut self, c: Crosshair) {
+        self.profiles.push(c);
+        self.active = self.profiles.len() - 1;
+    }
+
     pub fn crosshair(&self) -> &Crosshair {
         &self.profiles[self.active]
     }

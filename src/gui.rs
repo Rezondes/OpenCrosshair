@@ -131,8 +131,8 @@ impl App {
         ui.add_space(theme::SP_1);
         ui.horizontal(|ui| {
             if theme::icon_button(ui, icon::ADD, t("New", "Neu")).clicked() {
-                cfg.profiles.push(Crosshair { name: format!("Crosshair {}", cfg.profiles.len() + 1), ..Crosshair::default() });
-                cfg.active = cfg.profiles.len() - 1;
+                let name = format!("Crosshair {}", cfg.profiles.len() + 1);
+                cfg.add_profile(Crosshair { name, ..Crosshair::default() });
             }
             if ui.add(egui::Button::new(theme::icon_text(icon::COPY, 14.0))).on_hover_text(t("Duplicate", "Duplizieren")).clicked() {
                 let mut c = cfg.crosshair().clone();
@@ -144,8 +144,7 @@ impl App {
             ui.menu_button((theme::icon_text(icon::LIBRARY, 14.0), RichText::new(t("Template", "Vorlage"))), |ui| {
                 for p in config::presets() {
                     if ui.button(&p.name).clicked() {
-                        cfg.profiles.push(p);
-                        cfg.active = cfg.profiles.len() - 1;
+                        cfg.add_profile(p);
                         ui.close();
                     }
                 }
@@ -684,8 +683,7 @@ impl App {
         match r {
             Ok(c) => {
                 self.ok(format!("{} \"{}\".", t("Imported", "Importiert:"), c.name));
-                cfg.profiles.push(c);
-                cfg.active = cfg.profiles.len() - 1;
+                cfg.add_profile(c);
             }
             Err(e) => self.fail(format!("{} {e}", t("Import failed:", "Import fehlgeschlagen:"))),
         }
