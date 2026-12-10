@@ -58,20 +58,35 @@ pub fn matches(h: &Hotkey, all: &[Hotkey], m: Mods) -> bool {
 pub struct Keys {
     prev: [bool; 256],
     now: [bool; 256],
+    /// Keys sampled last tick; only these have a meaningful `prev`.
+    sampled: [bool; 256],
 }
 
 impl Keys {
     pub fn new() -> Self {
-        Self { prev: [false; 256], now: [false; 256] }
+        Self { prev: [false; 256], now: [false; 256], sampled: [false; 256] }
     }
 
     /// Samples every bound key once, so bindings sharing a key see the same edge.
     pub fn sample(&mut self, bound: &[Hotkey]) {
-        self.prev = self.now;
+        self.sample_with(bound, down);
+    }
+
+    fn sample_with(&mut self, bound: &[Hotkey], is_down: impl Fn(u32) -> bool) {
+        let mut sampled = [false; 256];
         for h in bound {
             let k = (h.key & 0xFF) as usize;
-            self.now[k] = down(h.key);
+            if sampled[k] {
+                continue; // a second binding on the same key shares this sample
+            }
+            let d = is_down(h.key);
+            // A key not watched last tick (just bound) starts without an edge, or a
+            // key still held from the binding itself would fire at once.
+            self.prev[k] = if self.sampled[k] { self.now[k] } else { d };
+            self.now[k] = d;
+            sampled[k] = true;
         }
+        self.sampled = sampled;
     }
 
     pub fn is_down(&self, vk: u32) -> bool {
@@ -177,6 +192,28 @@ fn keyboard_key_name(vk: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_bound_while_held_does_not_fire() {
+        let f10 = Hotkey::new(0x79);
+        let mut keys = Keys::new();
+        keys.sample_with(&[], |_| true); // nothing bound yet, F10 is held
+        keys.sample_with(&[f10], |_| true); // F10 just got bound, still held
+        assert!(!keys.went_down(f10.key), "binding is not a press");
+        keys.sample_with(&[f10], |_| false);
+        keys.sample_with(&[f10], |_| true);
+        assert!(keys.went_down(f10.key), "the next real press fires");
+    }
+
+    #[test]
+    fn bindings_sharing_a_key_see_the_same_edge() {
+        let ctrl_f7 = Hotkey { ctrl: true, ..Hotkey::new(0x76) };
+        let shift_f7 = Hotkey { shift: true, ..Hotkey::new(0x76) };
+        let mut keys = Keys::new();
+        keys.sample_with(&[ctrl_f7, shift_f7], |_| false);
+        keys.sample_with(&[ctrl_f7, shift_f7], |_| true);
+        assert!(keys.went_down(0x76));
+    }
 
     #[test]
     fn most_specific_binding_wins() {
