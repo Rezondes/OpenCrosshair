@@ -7,7 +7,8 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-fn wide(s: &str) -> Vec<u16> {
+/// Null-terminated UTF-16 for Win32 `W` functions.
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 

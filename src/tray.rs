@@ -3,6 +3,7 @@
 
 use crate::i18n::t;
 use crate::overlay::Shared;
+use crate::system::wide;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -22,10 +23,6 @@ const ID_TOGGLE: usize = 2;
 const ID_QUIT: usize = 3;
 const ID_PROFILE: usize = 100;
 const MAX_MENU_PROFILES: usize = 40;
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };

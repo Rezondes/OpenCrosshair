@@ -12,6 +12,7 @@ mod theme;
 mod tray;
 
 use std::sync::Arc;
+use system::wide;
 use std::sync::atomic::Ordering;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -21,10 +22,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
 /// Also the lookup key for the second-instance handoff, so keep it distinct
 /// from a likely Explorer folder title.
 const TITLE: &str = "OpenCrosshair Settings";
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 fn main() -> eframe::Result {
     unsafe {

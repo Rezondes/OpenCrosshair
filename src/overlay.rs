@@ -7,6 +7,7 @@
 
 use crate::config::{Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
+use crate::system::wide;
 use crate::{i18n, render, system, tray};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -107,10 +108,6 @@ pub fn bring_to_front(hwnd: HWND) {
         BringWindowToTop(hwnd);
         AttachThreadInput(me, fg, 0);
     }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
