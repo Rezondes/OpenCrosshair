@@ -9,7 +9,7 @@
 mod gpu;
 mod win;
 
-use crate::config::{self, Config, Hotkey, KeyMode, Lens, LensPosition};
+use crate::config::{self, Config, Hotkey, KeyMode, Lens};
 use crate::input::{self, Keys};
 use crate::state::{Shared, State};
 use crate::render::{self, Pipeline};
@@ -264,7 +264,7 @@ pub fn run(shared: Arc<Shared>) {
         // While zooming, the lens draws the crosshair magnified. Over the screen center it
         // stands in for this window; a zoom shown in a corner leaves the aim area in view.
         let cross_in_lens = visible && allowed && zoom.is_some();
-        if !visible || !allowed || zoom.is_some_and(|z| z.position == LensPosition::Center) {
+        if !visible || !allowed || zoom.is_some_and(|z| render::zoom_covers_center(z, max_half)) {
             cross_win.hide();
             drawn = None;
         } else if drawn != Some((seen_rev, center)) {

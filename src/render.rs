@@ -188,6 +188,12 @@ pub fn zoom_at(z: &Lens, max_half: (i32, i32)) -> (i32, i32) {
     (dx * room(max_half.0, w), dy * room(max_half.1, h))
 }
 
+/// Whether the zoom lens `z` (see [`zoom_at`]) lies over the screen center.
+pub fn zoom_covers_center(z: &Lens, max_half: (i32, i32)) -> bool {
+    let at = zoom_at(z, max_half);
+    outside(z, -at.0 as f32, -at.1 as f32, 1.0) <= 0.0
+}
+
 /// Size of the smallest rectangle holding every box (middle and half extents, from the
 /// screen center), cut at `max_half` each way, and its pixel over the screen center.
 fn canvas(boxes: impl Iterator<Item = ((i32, i32), (i32, i32))>, max_half: (i32, i32)) -> ((i32, i32), (i32, i32)) {
@@ -609,6 +615,7 @@ mod tests {
         assert_eq!(s.cap, (2 * 668 + 1, 2 * 668 + 1), "2000 / 3x, rounded up, plus one");
         let corner = Lens { position: crate::config::LensPosition::TopRight, ..l };
         assert_eq!(pipe(Some(&corner), None, None).sizes(SCREEN), s, "too big for a corner: stays on the center");
+        assert!(zoom_covers_center(&corner, SCREEN), "and hides the crosshair there");
     }
 
     #[test]
@@ -619,6 +626,8 @@ mod tests {
         let p = pipe(Some(&cfg.zoom), Some(&cfg.invert), None);
         let s = p.sizes(SCREEN);
         assert_eq!(s.zoom_at, (1280 - 20 - 152, -(720 - 20 - 152)), "20 px from the edges, 2 px padding included");
+        assert!(!zoom_covers_center(&cfg.zoom, SCREEN), "the crosshair stays in view");
+        assert!(zoom_covers_center(&Lens { position: crate::config::LensPosition::Center, ..cfg.zoom }, SCREEN));
         assert_eq!((s.out, s.center), ((32 + 1260 + 1, 700 + 32 + 1), (32, 700)), "from the inversion to the corner, on the monitor");
         let (out, _, _) = run(&p, None);
         let (zx, zy) = (s.center.0 + s.zoom_at.0, s.center.1 + s.zoom_at.1);
