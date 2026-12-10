@@ -2,7 +2,7 @@
 //! whose message pump delivers its window messages.
 
 use crate::i18n::t;
-use crate::overlay::Shared;
+use crate::state::Shared;
 use crate::system::wide;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};

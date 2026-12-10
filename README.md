@@ -71,6 +71,7 @@ Share codes contain the crosshair including its image, but never the game bindin
 | `src/main.rs` | Startup, single instance, settings window launch |
 | `src/config.rs` | Data model, load/save, share codes, templates, input clamping |
 | `src/render.rs` | Crosshair, image and lens rendering (tiny-skia) |
+| `src/state.rs` | State shared by overlay, settings window and tray (config, runtime flags) |
 | `src/overlay.rs` | Overlay windows, screen capture, hotkeys, game detection, autosave |
 | `src/tray.rs` | Tray icon and its menu |
 | `src/system.rs` | Monitors, foreground program, autostart |

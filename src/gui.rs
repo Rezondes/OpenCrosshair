@@ -3,7 +3,7 @@
 use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkey, ImageLayer, KeyMode, Language, Lens, Outline};
 use crate::i18n::{self, t};
 use crate::input::{self, Capture, Captured};
-use crate::overlay::Shared;
+use crate::state::Shared;
 use crate::theme::{self, icon};
 use crate::{render, system, tray};
 use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Rect, ResizeDirection, RichText, Sense, TextureHandle, TextureOptions, Ui, ViewportCommand, vec2};

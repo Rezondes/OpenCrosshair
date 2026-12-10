@@ -7,6 +7,7 @@ mod icon;
 mod input;
 mod overlay;
 mod render;
+mod state;
 mod system;
 mod theme;
 mod tray;
@@ -48,7 +49,7 @@ fn main() -> eframe::Result {
     // Autostart passes --minimized; the very first start always shows the window.
     let minimized = existed && std::env::args().any(|a| a == "--minimized");
 
-    let shared = Arc::new(overlay::Shared::new(cfg));
+    let shared = Arc::new(state::Shared::new(cfg));
     let overlay_shared = shared.clone();
     std::thread::spawn(move || overlay::run(overlay_shared));
 
