@@ -2,6 +2,7 @@
 //! the config plus runtime flags, behind one mutex.
 
 use crate::config::Config;
+use crate::i18n::t;
 use crate::system::bring_to_front;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -26,6 +27,10 @@ pub struct State {
     pub revision: u64,
     pub changed_at: Option<Instant>,
     pub visible: bool,
+    /// "Only in games" holds the overlay back: no game from a profile is in front. Set by
+    /// the overlay on a change only. The crosshair still shows while the settings window
+    /// has focus, so it can be edited.
+    pub waiting: bool,
     /// Zoom, inversion, filter, motion: whether each shows now (set by the overlay each tick).
     pub lens_on: [bool; 4],
     /// Switched on by a key in toggle mode or the settings window's button, until switched
@@ -59,6 +64,26 @@ impl State {
     /// The overlay shows it on its next tick.
     pub fn flip_lens(&mut self, i: usize) {
         self.lens_latched[i] = !self.lens_on[i];
+    }
+
+    /// Why the crosshair does not show, for the title bar chip and the tray tooltip:
+    /// hidden by its hotkey or the tray (naming the key), or waiting for a game.
+    pub fn hidden_note(&self) -> Option<String> {
+        let key = self.cfg.hotkeys.toggle_crosshair;
+        if !self.visible {
+            let hidden = t("hidden", "ausgeblendet");
+            return Some(if key.key == 0 { hidden.into() } else { format!("{hidden} ({})", crate::input::hotkey_name(&key)) });
+        }
+        self.waiting.then(|| t("waiting for a game", "wartet auf ein Spiel").into())
+    }
+
+    /// The tray icon's tooltip: the active profile and why the crosshair does not show.
+    pub fn tooltip(&self) -> String {
+        let name = &self.cfg.crosshair().name;
+        match self.hidden_note() {
+            Some(note) => format!("OpenCrosshair: {name}, {note}"),
+            None => format!("OpenCrosshair: {name}"),
+        }
     }
 
     /// Switches the sonar from outside the settings window (hotkey, tray); saved and shown
@@ -126,7 +151,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(cfg: Config) -> Self {
-        let state = State { cfg, revision: 0, changed_at: None, visible: true, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false, status: Status::default() };
+        let state = State { cfg, revision: 0, changed_at: None, visible: true, waiting: false, lens_on: [false; 4], lens_latched: [false; 4], binding: false, typing: false, lens_preview: false, profile_switched: false, sonar_preview: false, sonar_arcs: [0.0; 8], sonar_level: 0.0, sonar_test: false, status: Status::default() };
         Self { state: Mutex::new(state), settings_hwnd: AtomicIsize::new(0), egui: OnceLock::new(), update: OnceLock::new(), saving: Mutex::new(()) }
     }
 
@@ -181,6 +206,21 @@ mod tests {
         assert!(st.take_due(Duration::from_secs(60)).is_none(), "too fresh");
         assert!(st.take_due(Duration::ZERO).is_some(), "due now");
         assert!(st.take_due(Duration::ZERO).is_none(), "taken once");
+    }
+
+    #[test]
+    fn the_note_says_hidden_with_its_key_before_waiting() {
+        use crate::config::Hotkey;
+        let shared = Shared::new(Config::default());
+        let mut st = shared.lock();
+        assert_eq!(st.hidden_note(), None, "shown");
+        st.waiting = true;
+        assert_eq!(st.hidden_note().as_deref(), Some("waiting for a game"));
+        st.visible = false;
+        st.cfg.hotkeys.toggle_crosshair = Hotkey::new(0x05);
+        assert_eq!(st.hidden_note().as_deref(), Some("hidden (Mouse 4)"), "hidden first");
+        st.cfg.hotkeys.toggle_crosshair = Hotkey::default();
+        assert_eq!(st.tooltip(), "OpenCrosshair: Default, hidden", "no key, no \"(None)\"");
     }
 
     #[test]

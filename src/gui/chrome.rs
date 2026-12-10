@@ -41,12 +41,17 @@ impl App {
             ui.add(egui::Image::new((logo, vec2(LOGO_SIZE, LOGO_SIZE))));
             ui.label(RichText::new("OpenCrosshair").family(theme::display_family()).size(theme::SIZE_APP_NAME));
             ui.add_space(theme::SP_2);
-            // Active profile chip: which crosshair is on screen right now.
+            // Active profile chip: which crosshair is on screen right now, gray with the reason
+            // while it is hidden by its key or waits for a game.
+            let note = self.shared.lock().hidden_note();
             egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::R_PILL).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 4.0, theme::ACCENT);
-                    ui.label(RichText::new(&cfg.crosshair().name).small());
+                    ui.painter().circle_filled(dot.center(), 4.0, if note.is_some() { theme::TEXT_MUTED } else { theme::ACCENT });
+                    match &note {
+                        Some(note) => ui.label(RichText::new(format!("{}, {note}", cfg.crosshair().name)).small().color(theme::TEXT_MUTED)),
+                        None => ui.label(RichText::new(&cfg.crosshair().name).small()),
+                    };
                 });
             });
             ui.add_space(theme::SP_2);

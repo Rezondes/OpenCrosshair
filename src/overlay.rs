@@ -218,6 +218,9 @@ pub fn run(shared: Arc<Shared>) {
     // Aiming, toggled by the aim key in toggle mode (see aim_toward). Display only.
     let mut aiming = false;
     let mut lens_on_shown = [false; 4];
+    // What the tray tooltip was composed from (revision, visible, waiting), and a new one to set.
+    let mut tip_shown: Option<(u64, bool, bool)> = None;
+    let mut tip: Option<String> = None;
     let mut last_tick = Instant::now();
 
     loop {
@@ -245,6 +248,13 @@ pub fn run(shared: Arc<Shared>) {
             if game_check {
                 in_game = follow_game(&mut st, fg_exe.as_deref(), exe_changed);
             }
+            st.waiting = st.cfg.only_in_games && !in_game;
+            // Recomposed only when the name, the hotkey or why it is hidden may have changed.
+            let tip_now = (st.revision, st.visible, st.waiting);
+            if tip_shown != Some(tip_now) {
+                tip_shown = Some(tip_now);
+                tip = Some(st.tooltip());
+            }
             if st.revision != seen_rev {
                 seen_rev = st.revision;
                 changed = Some(st.cfg.clone());
@@ -257,6 +267,13 @@ pub fn run(shared: Arc<Shared>) {
             let keys_act = !st.binding && !(settings_focused && st.typing);
             (st.visible, st.lens_on, st.lens_preview && settings_shown, st.sonar_preview && settings_shown, open, switched, keys_act)
         };
+        if let Some(text) = tip.take() {
+            tray::set_tooltip(&text);
+            // The title bar chip says the same.
+            if let Some(ctx) = shared.egui.get() {
+                ctx.request_repaint();
+            }
+        }
         let [zoom_on, invert_on, filter_on, motion_on] = lens_on;
         // The lens buttons in the settings window follow a key at once.
         if lens_on != lens_on_shown {
@@ -276,7 +293,6 @@ pub fn run(shared: Arc<Shared>) {
                 tone = None;
             }
             cross = render_cross(&cfg, tone, spread_drawn, anim_ms());
-            tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
             // Dropping the listener ends the capture.
             if cfg.sonar.enabled != listener.is_some() || listener.as_ref().is_some_and(|l| l.device != cfg.sonar.device) {
                 drop(listener.take()); // the old capture stops before the new one starts
