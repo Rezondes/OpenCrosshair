@@ -44,6 +44,8 @@ impl App {
         }
         let filter = self.profile_filter.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - 44.0).show(ui, |ui| {
+            // Rows of one list sit close, like the layer list.
+            ui.spacing_mut().item_spacing.y = theme::SP_1;
             for i in 0..cfg.profiles.len() {
                 if !filter.is_empty() && !cfg.profiles[i].name.to_lowercase().contains(&filter) {
                     continue;

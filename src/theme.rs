@@ -32,6 +32,19 @@ pub const SP_2: f32 = 8.0;
 pub const SP_3: f32 = 12.0;
 pub const SP_4: f32 = 20.0;
 
+// Form widths.
+/// Slider rail; label + slider + value box fit the narrowest editor column (340 px).
+pub const SLIDER_W: f32 = 150.0;
+/// Value boxes next to sliders share one width, so their right edges line up.
+pub const VALUE_W: f32 = 52.0;
+/// One control in a form grid (slider + value box, text field, drop-down): their right
+/// edges line up down a card.
+pub const FIELD_W: f32 = SLIDER_W + SP_2 + VALUE_W;
+/// Least width of a form grid's label column on the Crosshair page, so the controls of
+/// stacked cards start at one x: the longest English label there ("While aiming") at
+/// SIZE_BODY. The narrowest card (304 px inside) holds it plus SP_3 plus FIELD_W.
+pub const FORM_LABEL_W: f32 = 78.0;
+
 // Shape.
 pub const R_CONTROL: u8 = 6;
 pub const R_WINDOW: u8 = 8;
@@ -150,10 +163,8 @@ pub fn apply(ctx: &egui::Context) {
         s.button_padding = egui::vec2(SP_3 - 2.0, 5.0);
         // 28 = text button height, so icon-only and text buttons line up.
         s.interact_size.y = 28.0;
-        // Value boxes next to sliders share one width, so their right edges line up.
-        s.interact_size.x = 52.0;
-        // Label + slider + value box fit the narrowest editor column (340 px).
-        s.slider_width = 150.0;
+        s.interact_size.x = VALUE_W;
+        s.slider_width = SLIDER_W;
         s.menu_margin = Margin::same(SP_2 as i8);
         style.visuals = visuals();
     });

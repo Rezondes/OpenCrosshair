@@ -44,6 +44,10 @@ Cool gunmetal neutrals: they sit next to a game without glare, and the cool cast
 
 - Base unit 4 px. Scale: 4 / 8 / 12 / 20 (`SP_1` .. `SP_4`).
 - Dense inside a card (8 between rows, 12 between label and control), generous between cards (20) and around the page (20). A settings tool is scanned, so groups must separate at a glance.
+- Gaps are effective: egui's 8 px item spacing comes on top of any added space, so 12 is `SP_1` added and 20 between columns is `SP_4` minus the item spacing.
+- A card's title row is one control high (28 px) whether or not it holds buttons, then 12 to the body, so every card's first row starts at the same depth.
+- Rows of one list (profiles, layers) sit `SP_1` apart, tighter than the rows of a form, so the list reads as one block.
+- Form widths: every control in a form grid is `FIELD_W` (210 = `SLIDER_W` 150 + `SP_2` + `VALUE_W` 52) wide, sliders with their value box, text fields and drop-downs alike, so right edges line up down a card. On the Crosshair page the label column is at least `FORM_LABEL_W` (78, the longest English label), so the controls of stacked cards start at one x.
 
 ## Shape & elevation
 

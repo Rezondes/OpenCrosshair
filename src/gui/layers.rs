@@ -1,8 +1,8 @@
 //! Layer editor on the crosshair page: the layer list, the selected layer's card, its
 //! pixel art and its animation.
 
-use super::crosshair::{outline, part_color};
-use super::{App, card_full, slider};
+use super::crosshair::{form_grid, outline, part_color};
+use super::{App, card_full, slider, title_row};
 use crate::config::{self, Animation, Crosshair, Layer, PixelArt, Rgba, Shape};
 use crate::i18n::t;
 use crate::theme::{self, icon};
@@ -13,7 +13,7 @@ impl App {
         // The config can change under the selection (profile switch by hotkey, tray, game).
         self.layer = self.layer.min(c.layers.len().saturating_sub(1));
         card_full(ui, |ui| {
-            ui.horizontal(|ui| {
+            title_row(ui, |ui| {
                 ui.label(theme::section_title(t("Layers", "Ebenen")));
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     let room = c.layers.len() < config::MAX_LAYERS;
@@ -35,18 +35,24 @@ impl App {
                     .on_disabled_hover_text(full);
                 });
             });
+            ui.add_space(theme::SP_1);
             if c.layers.is_empty() {
                 ui.label(RichText::new(t("Extra shapes drawn over the lines, dot, circle and image.", "Zusätzliche Formen über Linien, Punkt, Kreis und Bild.")).small().color(theme::TEXT_MUTED));
                 return;
             }
             ui.label(RichText::new(t("The top row lies on top.", "Die oberste Zeile liegt oben.")).small().color(theme::TEXT_MUTED));
             // Shown top layer first: the list reads like the stack it draws.
-            for i in (0..c.layers.len()).rev() {
-                if layer_row(ui, &mut c.layers[i], i == self.layer) {
-                    self.layer = i;
+            ui.scope(|ui| {
+                // Rows of one list sit close; the card's 8 px rhythm is for separate rows.
+                ui.spacing_mut().item_spacing.y = theme::SP_1;
+                for i in (0..c.layers.len()).rev() {
+                    if layer_row(ui, &mut c.layers[i], i == self.layer) {
+                        self.layer = i;
+                    }
                 }
-            }
-            ui.add_space(theme::SP_1);
+            });
+            // The last row's gap is the list's SP_1; with this the buttons sit SP_3 below.
+            ui.add_space(theme::SP_2);
             let (i, n) = (self.layer, c.layers.len());
             ui.horizontal(|ui| {
                 if ui.add_enabled_ui(i + 1 < n, |ui| theme::icon_only_button(ui, icon::UP, t("Move up", "Nach oben"))).inner.clicked() {
@@ -85,7 +91,7 @@ impl App {
     /// loop, then the selected keyframe. What plays is the preview; the overlay always plays.
     fn animation_editor(&mut self, ui: &mut Ui, l: &mut Layer) {
         card_full(ui, |ui| {
-            ui.horizontal(|ui| {
+            title_row(ui, |ui| {
                 ui.label(theme::section_title(t("Animation", "Animation")));
                 if l.animation.is_some() {
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -95,6 +101,7 @@ impl App {
                     });
                 }
             });
+            ui.add_space(theme::SP_1);
             let Some(a) = l.animation.as_mut() else {
                 ui.label(RichText::new(t("Moves, turns, scales or fades this layer in a loop, on the overlay and in the preview.", "Bewegt, dreht, skaliert oder blendet diese Ebene in einer Schleife, im Overlay und in der Vorschau.")).small().color(theme::TEXT_MUTED));
                 if theme::icon_button(ui, icon::ADD, t("Animate", "Animieren")).clicked() {
@@ -121,7 +128,7 @@ impl App {
                 }
                 ui.label(RichText::new(seconds(now)).color(theme::TEXT_MUTED));
             });
-            theme::form_grid("animation").show(ui, |ui| {
+            form_grid("animation").show(ui, |ui| {
                 ui.label(t("Loop", "Schleife"));
                 ui.add(egui::Slider::new(&mut a.length_ms, config::LOOP_MS).suffix(" ms"));
                 ui.end_row();
@@ -149,13 +156,13 @@ impl App {
             let mut delete = false;
             if let Some(k) = a.keyframes.get_mut(i) {
                 ui.add_space(theme::SP_1);
-                ui.horizontal(|ui| {
+                title_row(ui, |ui| {
                     ui.label(RichText::new(format!("{} {}", t("Keyframe", "Keyframe"), i + 1)).family(theme::semibold_family()));
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                         delete = theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete keyframe", "Keyframe löschen")).clicked();
                     });
                 });
-                theme::form_grid("keyframe").show(ui, |ui| {
+                form_grid("keyframe").show(ui, |ui| {
                     ui.label(t("Time", "Zeit"));
                     // Not clamped while only shown: a time past a shortened loop is kept for later.
                     ui.add(egui::DragValue::new(&mut k.at_ms).range(0..=loop_ms).clamp_existing_to_range(false).suffix(" ms"));
@@ -247,10 +254,11 @@ fn layer_row(ui: &mut Ui, l: &mut Layer, selected: bool) -> bool {
 /// The selected layer's settings: its sizes by kind, then color, place, turn and opacity.
 fn layer_editor(ui: &mut Ui, l: &mut Layer) {
     card_full(ui, |ui| {
-        ui.label(theme::section_title(&format!("{}: {}", t("Layer", "Ebene"), l.shape.kind_name())));
-        theme::form_grid("layer").show(ui, |ui| {
+        title_row(ui, |ui| ui.label(theme::section_title(&format!("{}: {}", t("Layer", "Ebene"), l.shape.kind_name()))));
+        ui.add_space(theme::SP_1);
+        form_grid("layer").show(ui, |ui| {
             ui.label(t("Name", "Name"));
-            ui.text_edit_singleline(&mut l.name);
+            ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(theme::FIELD_W));
             ui.end_row();
             match &mut l.shape {
                 Shape::Cross { length, thickness, gap } => {
@@ -311,7 +319,7 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
 /// Grid editor for a pixel art layer: the left button paints, the right one erases.
 fn pixel_editor(ui: &mut Ui, art: &mut PixelArt, paint: &mut Rgba) {
     card_full(ui, |ui| {
-        ui.horizontal(|ui| {
+        title_row(ui, |ui| {
             ui.label(theme::section_title(t("Pixel art", "Pixelbild")));
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Clear", "Leeren")).on_hover_text(t("Clears every cell.", "Leert alle Zellen.")).clicked() {
@@ -321,6 +329,7 @@ fn pixel_editor(ui: &mut Ui, art: &mut PixelArt, paint: &mut Rgba) {
                 ui.label(t("Paint", "Farbe"));
             });
         });
+        ui.add_space(theme::SP_1);
         ui.label(RichText::new(t("Left button paints, right button erases.", "Linke Maustaste malt, rechte radiert.")).small().color(theme::TEXT_MUTED));
         ui.add_space(theme::SP_1);
         let (w, h) = (art.width.get() as usize, art.height.get() as usize);

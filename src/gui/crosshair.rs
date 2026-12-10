@@ -1,6 +1,6 @@
 //! Crosshair editor and its preview.
 
-use super::{App, card_full, card_title, reset_button, slider};
+use super::{App, card_full, card_title, reset_button, slider, title_row};
 use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkeys, ImageLayer, KeyMode, Outline, Rgba};
 use crate::i18n::t;
 use crate::{input, render};
@@ -42,7 +42,7 @@ impl App {
         }
         let (_, _, tex) = self.preview.as_ref().unwrap();
         theme::card().show(ui, |ui| {
-            ui.label(theme::section_title(t("Preview", "Vorschau")));
+            title_row(ui, |ui| ui.label(theme::section_title(t("Preview", "Vorschau"))));
             ui.add_space(theme::SP_1);
             let (rect, _) = ui.allocate_exact_size(vec2(box_side, box_side), Sense::hover());
             let bg = theme::PREVIEW_BGS[self.preview_bg];
@@ -94,6 +94,8 @@ impl App {
         let editor_total = editor * columns + theme::SP_4 * (columns - 1.0);
         // The preview also stops at the height that keeps its controls on screen.
         let preview = (avail - editor_total - theme::SP_4 - card_pad).min(ui.available_height() - 110.0).clamp(PREVIEW_MIN, PREVIEW_MAX);
+        // add_space comes on top of the item spacing; the widths above count SP_4 per gap.
+        let gap = theme::SP_4 - ui.spacing().item_spacing.x;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(editor_total);
@@ -111,7 +113,7 @@ impl App {
                                 size_and_position_editor(ui, c);
                                 lines_editor(ui, c, &keys);
                             });
-                            ui.add_space(theme::SP_4);
+                            ui.add_space(gap);
                             ui.vertical(|ui| {
                                 ui.set_width(col);
                                 dot_and_ring_editor(ui, c);
@@ -131,14 +133,15 @@ impl App {
                     ui.add_space(theme::SP_4);
                 });
             });
-            ui.add_space(theme::SP_4);
+            ui.add_space(gap);
             ui.vertical(|ui| self.preview(ui, &cfg.profiles[active], preview));
         });
     }
 
     fn image_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
         card_full(ui, |ui| {
-        ui.label(theme::section_title(t("Image", "Bild")));
+        title_row(ui, |ui| ui.label(theme::section_title(t("Image", "Bild"))));
+        ui.add_space(theme::SP_1);
         let side = config::MAX_IMAGE_SIDE;
         let text = format!(
             "{} {side}x{side} px. {}",
@@ -222,10 +225,10 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
         d.size.edit(|v| slider(ui, t("Size", "Größe"), v, config::DOT_SIZE));
         if parity_clash {
             ui.label("");
-            ui.small(t(
+            ui.label(RichText::new(t(
                 "Tip: pick an even size with even line thickness (odd with odd), or the dot gets soft edges.",
                 "Tipp: Bei gerader Liniendicke eine gerade Größe wählen (ungerade bei ungerader), sonst wird der Punkt an den Rändern weich.",
-            ));
+            )).small().color(theme::TEXT_MUTED));
             ui.end_row();
         }
         ui.label(t("Shape", "Form"));
@@ -289,25 +292,33 @@ fn adaptive_toggle(ui: &mut Ui, adaptive: &mut bool) {
 fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, changed: bool, body: impl FnOnce(&mut Ui)) -> bool {
     let mut reset = false;
     card_full(ui, |ui| {
-        ui.horizontal(|ui| {
+        title_row(ui, |ui| {
             ui.checkbox(enabled, theme::section_title(title));
             reset = reset_button(ui, changed);
         });
         if *enabled {
             ui.add_space(theme::SP_1);
-            theme::form_grid(id).show(ui, body);
+            form_grid(id).show(ui, body);
         }
     });
     reset
 }
 
+/// A form grid whose label column is at least FORM_LABEL_W wide, so the controls of
+/// the cards stacked on this page start at one x. Only for two-column grids: the
+/// least width holds for every column.
+pub(super) fn form_grid(id: &str) -> egui::Grid {
+    theme::form_grid(id).min_col_width(theme::FORM_LABEL_W)
+}
+
 impl App {
     fn profile_editor(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys, i: usize) {
         card_full(ui, |ui| {
-        ui.label(theme::section_title(t("Profile", "Profil")));
-        theme::form_grid("profile").show(ui, |ui| {
+        title_row(ui, |ui| ui.label(theme::section_title(t("Profile", "Profil"))));
+        ui.add_space(theme::SP_1);
+        form_grid("profile").show(ui, |ui| {
             ui.label(t("Name", "Name"));
-            ui.text_edit_singleline(&mut c.name);
+            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(theme::FIELD_W));
             ui.end_row();
             ui.label(t("Games", "Spiele")).on_hover_text(t(
                 "This profile turns on by itself when one of these programs comes to the front.",
@@ -337,7 +348,7 @@ impl App {
             ui.checkbox(&mut c.hide_while_aiming, label);
             ui.end_row();
         });
-        theme::form_grid("profile_monitor").show(ui, |ui| {
+        form_grid("profile_monitor").show(ui, |ui| {
             ui.label(t("Monitor", "Monitor")).on_hover_text(t(
                 "The monitor this profile shows on. \"Following the game\" on the General tab still wins while a game is in front.",
                 "Der Monitor, auf dem dieses Profil erscheint. \"Dem Monitor des Spiels folgen\" im Tab Allgemein gewinnt trotzdem, solange ein Spiel im Vordergrund ist.",
@@ -348,7 +359,7 @@ impl App {
                 || if c.monitor.is_empty() { same.to_string() } else { t("Not connected", "Nicht angeschlossen").to_string() },
                 |i| super::pages::monitor_label(i, &monitors[i]),
             );
-            egui::ComboBox::from_id_salt("profile_monitor").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("profile_monitor").selected_text(shown).width(theme::FIELD_W).show_ui(ui, |ui| {
                 ui.selectable_value(&mut c.monitor, String::new(), same);
                 for (i, m) in monitors.iter().enumerate() {
                     let resp = ui.selectable_value(&mut c.monitor, m.name.clone(), super::pages::monitor_label(i, m));
@@ -370,7 +381,9 @@ fn games_editor(ui: &mut Ui, games: &mut Vec<String>) {
     let mut remove = None;
     for (i, g) in games.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(g).desired_width(150.0).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
+            // With the remove button, as wide as one form control.
+            let w = theme::FIELD_W - (theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x) - ui.spacing().item_spacing.x;
+            ui.add(egui::TextEdit::singleline(g).desired_width(w).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
             if theme::icon_only_button(ui, icon::DELETE, t("Remove", "Entfernen")).clicked() {
                 remove = Some(i);
             }
@@ -432,7 +445,7 @@ fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {
     if card_title(ui, t("Size and position", "Größe und Position"), (c.scale, c.rotation, c.offset_x, c.offset_y) != (d.scale, d.rotation, d.offset_x, d.offset_y)) {
         (c.scale, c.rotation, c.offset_x, c.offset_y) = (d.scale, d.rotation, d.offset_x, d.offset_y);
     }
-    theme::form_grid("size_and_position").show(ui, |ui| {
+    form_grid("size_and_position").show(ui, |ui| {
         ui.label(t("Scale", "Skalierung")).on_hover_text(t(
             "Scales the whole crosshair: lines, dot, circle, outlines and image.",
             "Skaliert das ganze Crosshair: Linien, Punkt, Kreis, Umrandungen und Bild.",

@@ -238,13 +238,25 @@ fn reset_button(ui: &mut Ui, changed: bool) -> bool {
     .inner
 }
 
-/// A card's title with [`reset_button`] at the right; true when that was clicked.
-fn card_title(ui: &mut Ui, title: &str, changed: bool) -> bool {
+/// A card's title row at one control's height, whether or not it holds buttons, so
+/// every card's body starts at the same depth. The caller adds SP_1 before a body.
+fn title_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        ui.label(theme::section_title(title));
-        reset_button(ui, changed)
+        ui.set_min_height(ui.spacing().interact_size.y);
+        add(ui)
     })
     .inner
+}
+
+/// A card's title with [`reset_button`] at the right, then the gap to the body
+/// (SP_1 on top of the item spacing, as under the lens titles); true when reset was clicked.
+fn card_title(ui: &mut Ui, title: &str, changed: bool) -> bool {
+    let reset = title_row(ui, |ui| {
+        ui.label(theme::section_title(title));
+        reset_button(ui, changed)
+    });
+    ui.add_space(theme::SP_1);
+    reset
 }
 
 /// A card that fills the width, followed by the gap between cards.
