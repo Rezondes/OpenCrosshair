@@ -113,6 +113,14 @@ fn draw_image(pm: &mut Pixmap, c: &Crosshair, cx: i32, cy: i32) {
     pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality, ..PixmapPaint::default() }, t, None);
 }
 
+/// Whether a crosshair should switch to (or stay with) its inverted colors over a
+/// background of luma `bg`, its own main color having luma `main` (both 0..=1).
+/// Switching needs a clear margin, so a background near the middle does not flicker.
+pub fn prefer_inverted(now_inverted: bool, main: f32, bg: f32) -> bool {
+    let (normal, inverted) = ((main - bg).abs(), (1.0 - main - bg).abs());
+    if now_inverted { normal <= inverted + 0.1 } else { inverted > normal + 0.1 }
+}
+
 /// Square pixmap of side `2 * c.extent() + 1`; the screen center maps to its middle pixel.
 pub fn crosshair(c: &Crosshair) -> Pixmap {
     let ext = c.extent();
@@ -586,6 +594,19 @@ mod tests {
         let (lo, hi) = levels(&mut samples);
         assert_eq!(((lo * 255.0).round(), (hi * 255.0).round()), (51.0, 149.0));
         assert_eq!(levels(&mut vec![80; 50]), (0.0, 1.0), "flat area is left alone");
+    }
+
+    #[test]
+    fn adaptive_color_flips_with_a_margin() {
+        let white = 1.0; // a white crosshair
+        assert!(!prefer_inverted(false, white, 0.2), "dark background: stay white");
+        assert!(prefer_inverted(false, white, 0.9), "bright background: go black");
+        assert!(prefer_inverted(true, white, 0.5), "middle gray: keep the current choice");
+        assert!(!prefer_inverted(false, white, 0.5));
+        assert!(!prefer_inverted(true, white, 0.2), "dark again: back to white");
+        let c = Crosshair::default().inverted_colors();
+        assert_eq!(c.lines.color[..3], [255, 0, 255], "green lines turn magenta");
+        assert_eq!(c.lines.color[3], Crosshair::default().lines.color[3], "alpha stays");
     }
 
     #[test]

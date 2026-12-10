@@ -227,6 +227,8 @@ pub struct Crosshair {
     pub image: ImageLayer,
     /// Game executable (e.g. `cs2.exe`) that activates this profile. Not shared.
     pub game: String,
+    /// Switch to the inverted colors where they stand out more against the background.
+    pub adaptive_color: bool,
 }
 
 impl Default for Crosshair {
@@ -242,6 +244,7 @@ impl Default for Crosshair {
             ring: Ring::default(),
             image: ImageLayer::default(),
             game: String::new(),
+            adaptive_color: false,
         }
     }
 }
@@ -560,6 +563,28 @@ impl Crosshair {
         // Rotation can push a corner out by up to sqrt(2).
         let r = (lines.max(ring).max(dot).max(image) as f32 * 1.42).ceil() as i32 + 2;
         r + self.offset_x.abs().max(self.offset_y.abs())
+    }
+
+    /// The same crosshair with every color inverted, for bright backgrounds.
+    /// The image layer keeps its colors.
+    pub fn inverted_colors(&self) -> Crosshair {
+        let inv = |c: &mut Rgba| *c = [255 - c[0], 255 - c[1], 255 - c[2], c[3]];
+        let mut c = self.clone();
+        for color in [&mut c.lines.color, &mut c.lines.outline.color, &mut c.dot.color, &mut c.dot.outline.color, &mut c.ring.color, &mut c.ring.outline.color] {
+            inv(color);
+        }
+        c
+    }
+
+    /// The color the eye reads as the crosshair's: the lines, else the dot, else the ring.
+    pub fn main_color(&self) -> Rgba {
+        if self.lines.visible() {
+            self.lines.color
+        } else if self.dot.enabled {
+            self.dot.color
+        } else {
+            self.ring.color
+        }
     }
 
     /// The crosshair as it leaves this machine: the game binding is personal.

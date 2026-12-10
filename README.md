@@ -5,6 +5,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 ## Features
 
 - Crosshair editor with live preview: lines (length, thickness, gap, T-style), center dot (square or circle), circle, outlines, colors, opacity, rotation, offset
+- Adaptive color: the crosshair switches to its inverted colors where they stand out more, e.g. black instead of white against the sky
 - Custom image crosshairs: load a PNG (up to 256x256 px), scale it, combine it with the shapes
 - Templates: Classic, Small precise, Red dot, Cross + dot, T-shape, X, Circle dot, Sniper, Shotgun
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu
@@ -66,7 +67,8 @@ Share codes contain the crosshair including its image, but never the game bindin
 - Works in windowed and borderless fullscreen. Exclusive fullscreen draws over every other window, the overlay included.
 - Hotkeys may not be seen while a program running as administrator has focus. Run OpenCrosshair as administrator too if that happens.
 - A game whose anti-cheat protects its process may not be recognized for game profiles.
-- The lenses are excluded from screen capture (they would otherwise capture themselves). They never show up in OBS or screenshots. While a lens is on, the crosshair is hidden from capture as well.
+- The lenses are excluded from screen capture (they would otherwise capture themselves). They never show up in OBS or screenshots. While a lens is on, or while adaptive color is on, the crosshair is hidden from capture as well.
+- Adaptive color reads the screen behind the crosshair about ten times a second (a small GDI capture).
 - The lenses normally run on the GPU at up to the monitor refresh rate, at any size. They redraw only when the screen under a lens changes; during a game that is every frame, which costs roughly 10 to 20 % of one CPU core (mostly the graphics driver), whatever the lens size. Without Desktop Duplication (Remote Desktop, a rotated monitor, some laptops with two GPUs) they fall back to GDI capture and CPU rendering: about 15 % of one CPU core for a mid-sized lens, while a lens filling a 1440p monitor takes about 50 ms per frame (20 fps). The filter's sharpness has no effect there.
 - Started with `--minimized`, the settings window shows for a single frame before it hides.
 - Some games and anti-cheat systems forbid overlays, zoom tools or visibility filters (like ReShade filters). Check the rules of the game and league before using them.

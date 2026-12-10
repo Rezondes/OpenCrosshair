@@ -95,6 +95,14 @@ pub fn run(shared: Arc<Shared>) {
 
     let mut seen_rev = u64::MAX;
     let mut cross = Pixmap::new(1, 1).unwrap();
+    // Adaptive color: the crosshair shows its inverted colors, measured about ten times a second.
+    let mut inverted = false;
+    let mut last_adapt: Option<Instant> = None;
+    let mut adapt_capture = Capture::new();
+    let render_cross = |cfg: &Config, inverted: bool| {
+        let c = cfg.crosshair();
+        if inverted { render::crosshair(&c.inverted_colors()) } else { render::crosshair(c) }
+    };
     let mut cfg = Config::default();
     let mut drawn: Option<(u64, (i32, i32))> = None;
     let mut center = (0, 0);
@@ -153,7 +161,8 @@ pub fn run(shared: Arc<Shared>) {
         if let Some(new) = changed {
             monitor_moved = new.monitor != cfg.monitor;
             cfg = new;
-            cross = render::crosshair(cfg.crosshair());
+            inverted &= cfg.crosshair().adaptive_color;
+            cross = render_cross(&cfg, inverted);
             tray::set_tooltip(&format!("OpenCrosshair: {}", cfg.crosshair().name));
         }
         // Debounced: a slider drag saves once it settles, not on every frame.
@@ -204,10 +213,27 @@ pub fn run(shared: Arc<Shared>) {
         }
 
         // Screen capture sees layered windows, so the lens would magnify our own crosshair.
-        let exclude = cfg.hide_from_capture || !pipeline.is_empty();
+        // Adaptive color measures the background, so the crosshair must not see itself either.
+        let c = cfg.crosshair();
+        let exclude = cfg.hide_from_capture || !pipeline.is_empty() || c.adaptive_color;
         if cross_excluded != Some(exclude) {
             cross_win.exclude_from_capture(exclude);
             cross_excluded = Some(exclude);
+        } else if c.adaptive_color && visible && allowed && last_adapt.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
+            last_adapt = Some(Instant::now());
+            let side = (2 * c.extent() + 1).clamp(9, 201);
+            if let Some(px) = adapt_capture.grab((center.0 + c.offset_x, center.1 + c.offset_y), (side, side)) {
+                let samples = render::luma_samples(px, (side, side), (side / 2, side / 2), 2);
+                let bg = samples.iter().map(|&v| v as f32).sum::<f32>() / samples.len().max(1) as f32 / 255.0;
+                let [r, g, b, _] = c.main_color();
+                let want = render::prefer_inverted(inverted, render::luma([r, g, b]) as f32 / 255.0, bg);
+                if want != inverted {
+                    inverted = want;
+                    cross = render_cross(&cfg, inverted);
+                    drawn = None;
+                    gpu_cross = None;
+                }
+            }
         }
         // Set up ahead of the first key press: it takes a few hundred milliseconds.
         let lens_bound = [&cfg.zoom, &cfg.invert, &cfg.filter].iter().any(|l| l.key.key != 0);

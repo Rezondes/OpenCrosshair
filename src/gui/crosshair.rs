@@ -246,6 +246,12 @@ fn profile_editor(ui: &mut Ui, c: &mut Crosshair) {
         ui.label(t("Opacity", "Deckkraft"));
         ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
         ui.end_row();
+        ui.label(t("Adaptive color", "Adaptive Farbe")).on_hover_text(t(
+            "Switches to the inverted colors where they stand out more, e.g. black instead of white against the sky. The crosshair is then hidden from OBS and screenshots, because it has to measure what is behind it.",
+            "Wechselt auf die invertierten Farben, wo sie sich besser abheben, z. B. Schwarz statt Weiß vor dem Himmel. Das Crosshair ist dann für OBS und Screenshots unsichtbar, weil es messen muss, was dahinter liegt.",
+        ));
+        ui.checkbox(&mut c.adaptive_color, t("invert against bright or dark backgrounds", "vor hellem oder dunklem Hintergrund invertieren"));
+        ui.end_row();
         ui.label(t("Rotation", "Drehung"));
         ui.add(egui::Slider::new(&mut c.rotation, config::ROTATION).suffix("°"));
         ui.end_row();
