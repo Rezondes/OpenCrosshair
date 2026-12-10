@@ -8,7 +8,6 @@ fn main() {
     std::fs::write(&ico, icon::ico()).unwrap();
 
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
-    let nums: Vec<&str> = version.split('.').collect();
     let rc = format!(
         r#"1 ICON "{ico}"
 1 VERSIONINFO
@@ -33,7 +32,7 @@ BEGIN
 END
 "#,
         ico = ico.display().to_string().replace('\\', "\\\\"),
-        v = nums.join(","),
+        v = version.replace('.', ","), // FILEVERSION wants 1,2,3
     );
     let rc_path = out.join("app.rc");
     std::fs::write(&rc_path, rc).unwrap();
