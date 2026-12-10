@@ -1,7 +1,7 @@
 //! Window chrome: own title bar, resize edges, tab bar and toast.
 
 use super::{App, Tab, set_key};
-use crate::config::Config;
+use crate::config::{Config, Crosshair};
 use crate::input;
 use crate::i18n::t;
 use crate::theme::{self, icon};
@@ -183,12 +183,13 @@ impl App {
 
     /// Right after binding a key another action uses too: a note where the toast shows,
     /// with "Keep both" (the default, as if never answered), "Swap" (the others get this
-    /// action's previous key) and "Clear other". Goes once the key is no longer shared, or
-    /// unanswered after CLASH_DURATION.
+    /// action's previous key) and "Clear other". Goes once the key is no longer shared,
+    /// unanswered after CLASH_DURATION, or when profiles were added, removed or moved since
+    /// the last frame: its profile indices could name other profiles then.
     pub(super) fn clash_notice(&mut self, ctx: &egui::Context, cfg: &mut Config) {
         let Some((bind, previous, raised)) = self.clash else { return };
         let others = bind.sharing(&cfg.binds());
-        if others.is_empty() || self.binding.is_some() || raised.elapsed() >= CLASH_DURATION {
+        if others.is_empty() || self.binding.is_some() || raised.elapsed() >= CLASH_DURATION || profiles_rearranged(&self.seen.profiles, &cfg.profiles) {
             self.clash = None;
             return;
         }
@@ -228,6 +229,12 @@ impl App {
     }
 }
 
+/// Whether profiles were added, removed or reordered from `was` to `now`. Editing one
+/// profile changes one entry; a move changes two.
+fn profiles_rearranged(was: &[Crosshair], now: &[Crosshair]) -> bool {
+    was.len() != now.len() || was.iter().zip(now).filter(|(a, b)| a != b).count() > 1
+}
+
 /// Title bar button: icon only, 46 x 40, hover fades to RAISED (close: DANGER_FILL).
 fn window_button(ui: &mut Ui, ic: char, close: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(46.0, TITLE_BAR_HEIGHT), Sense::click());
@@ -239,4 +246,26 @@ fn window_button(ui: &mut Ui, ic: char, close: bool) -> egui::Response {
     let fg = if close { theme::mix(theme::TEXT_MUTED, Color32::WHITE, hover) } else { theme::mix(theme::TEXT_MUTED, theme::TEXT, hover) };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, ic, egui::FontId::new(10.0, theme::icon_family()), fg);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_adding_or_removing_profiles_counts_as_rearranged_but_one_edit_does_not() {
+        let named = |n: &str| Crosshair { name: n.into(), ..Crosshair::default() };
+        let was = vec![named("A"), named("B"), named("C")];
+        let mut edited = was.clone();
+        edited[1].lines.length += 1;
+        assert!(!profiles_rearranged(&was, &edited));
+        assert!(!profiles_rearranged(&was, &was));
+        let mut moved = was.clone();
+        moved.swap(0, 1);
+        assert!(profiles_rearranged(&was, &moved));
+        assert!(profiles_rearranged(&was, &was[..2]));
+        let mut added = was.clone();
+        added.push(named("D"));
+        assert!(profiles_rearranged(&was, &added));
+    }
 }
