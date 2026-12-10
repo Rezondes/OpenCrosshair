@@ -40,14 +40,21 @@ struct Zones {
 
 /// The columns for a content width `w`: from two panels and the least stage on, three
 /// columns, the panels growing once the stage holds the largest box; below that two.
-fn zones(w: f32) -> Zones {
+fn zones(w: f32, h: f32) -> Zones {
     let gaps = 2.0 * theme::SP_4;
+    let two = Zones { parts: PANEL_MIN, stage: w - PANEL_MIN - theme::SP_4, setup: 0.0 };
     if w < 2.0 * PANEL_MIN + STAGE_MIN + gaps {
-        return Zones { parts: PANEL_MIN, stage: w - PANEL_MIN - theme::SP_4, setup: 0.0 };
+        return two;
     }
     let side = ((w - gaps - PREVIEW_MAX - 2.0 * theme::SP_3) / 2.0).clamp(PANEL_MIN, PANEL_MAX);
-    Zones { parts: side, stage: w - 2.0 * side - gaps, setup: side }
+    let three = Zones { parts: side, stage: w - 2.0 * side - gaps, setup: side };
+    // The setup column only gets its own room when the preview does not shrink for it.
+    let below = TOOLBAR_GUESS;
+    if box_side(three.stage, h, below) < box_side(two.stage, h, below) { two } else { three }
 }
+
+/// Toolbar row plus its gap, for comparing layouts before the toolbar was measured.
+const TOOLBAR_GUESS: f32 = 36.0;
 
 /// The preview box's side in a stage card of `width` x `height`, with `below` the room
 /// under the box (toolbar and the gap to it).
@@ -272,7 +279,7 @@ impl App {
     pub(super) fn crosshair_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let active = cfg.active;
         let keys = cfg.hotkeys;
-        let z = zones(ui.available_width());
+        let z = zones(ui.available_width(), ui.available_height() - theme::SP_3);
         // add_space comes on top of the item spacing; the zones count SP_4 per gap.
         let gap = theme::SP_4 - ui.spacing().item_spacing.x;
         let c = &mut cfg.profiles[active];
@@ -790,13 +797,17 @@ mod tests {
     #[test]
     fn narrow_pages_put_the_setup_on_the_parts_and_wide_ones_give_it_a_column() {
         // An 860 px window: two columns, the stage takes what the parts panel leaves.
-        assert_eq!(zones(602.0), Zones { parts: 340.0, stage: 242.0, setup: 0.0 });
-        assert_eq!(zones(1079.0).setup, 0.0);
-        // From two panels and the least stage on, three columns.
-        assert_eq!(zones(1080.0), Zones { parts: 340.0, stage: 360.0, setup: 340.0 });
+        assert_eq!(zones(602.0, 2000.0), Zones { parts: 340.0, stage: 242.0, setup: 0.0 });
+        assert_eq!(zones(1079.0, 300.0).setup, 0.0);
+        // From two panels and the least stage on, three columns, if the box keeps its size:
+        // a short page binds the box by its height either way.
+        assert_eq!(zones(1080.0, 300.0), Zones { parts: 340.0, stage: 360.0, setup: 340.0 });
+        // A tall page would shrink the box for the setup column: two columns stay.
+        assert_eq!(zones(1080.0, 800.0).setup, 0.0);
+        assert_eq!(zones(1400.0, 584.0).setup, 340.0, "1660 x 700 window: box 500 either way");
         // The panels grow once the stage holds the largest box, up to PANEL_MAX.
-        assert_eq!(zones(2.0 * 370.0 + 2.0 * theme::SP_4 + PREVIEW_MAX + 2.0 * theme::SP_3).parts, 370.0);
-        let wide = zones(3000.0);
+        assert_eq!(zones(2.0 * 370.0 + 2.0 * theme::SP_4 + PREVIEW_MAX + 2.0 * theme::SP_3, 300.0).parts, 370.0);
+        let wide = zones(3000.0, 2000.0);
         assert_eq!((wide.parts, wide.setup), (PANEL_MAX, PANEL_MAX));
         // The box: bound by the width or by the height, never past its bounds.
         assert_eq!(box_side(242.0, 1000.0, 36.0), 218.0);
