@@ -116,11 +116,11 @@ impl App {
         ui.label(label);
         let listening = self.binding.as_ref().is_some_and(|(b, _)| *b == target);
         let text = if listening { t("Press keys... (Esc or click cancels)", "Tasten drücken... (Esc oder Klick bricht ab)").to_string() } else { input::hotkey_name(key) };
-        let label = (theme::icon_text(icon::KEYBOARD, 14.0), RichText::new(text));
+        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), RichText::new(text));
         if ui.add(egui::Button::new(label).selected(listening).min_size(vec2(220.0, 0.0))).clicked() {
             self.binding = Some((target, Capture::new()));
         }
-        if ui.add_enabled(key.key != 0, egui::Button::new(theme::icon_text(icon::DELETE, 14.0))).on_hover_text(t("Clear", "Entfernen")).clicked() {
+        if ui.add_enabled_ui(key.key != 0, |ui| theme::icon_only_button(ui, icon::DELETE, t("Clear", "Entfernen"))).inner.clicked() {
             *key = Hotkey::default();
         }
         ui.end_row();
@@ -134,14 +134,14 @@ impl App {
                 let name = format!("Crosshair {}", cfg.profiles.len() + 1);
                 cfg.add_profile(Crosshair { name, ..Crosshair::default() });
             }
-            if ui.add(egui::Button::new(theme::icon_text(icon::COPY, 14.0))).on_hover_text(t("Duplicate", "Duplizieren")).clicked() {
+            if theme::icon_only_button(ui, icon::COPY, t("Duplicate", "Duplizieren")).clicked() {
                 let mut c = cfg.crosshair().clone();
                 c.name.push_str(t(" copy", " Kopie"));
                 c.game.clear();
                 cfg.profiles.insert(cfg.active + 1, c);
                 cfg.active += 1;
             }
-            ui.menu_button((theme::icon_text(icon::LIBRARY, 14.0), RichText::new(t("Template", "Vorlage"))), |ui| {
+            ui.menu_button((theme::icon_text(icon::LIBRARY, theme::ICON_SIZE), RichText::new(t("Template", "Vorlage"))), |ui| {
                 for p in config::presets() {
                     if ui.button(&p.name).clicked() {
                         cfg.add_profile(p);
@@ -308,7 +308,7 @@ impl App {
             ));
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut c.game).desired_width(150.0).hint_text(t("e.g. cs2.exe", "z. B. cs2.exe")));
-                if ui.add(egui::Button::new(theme::icon_text(icon::OPEN, 14.0))).on_hover_text(t("Pick the game's exe", "Exe des Spiels wählen")).clicked()
+                if theme::icon_only_button(ui, icon::OPEN, t("Pick the game's exe", "Exe des Spiels wählen")).clicked()
                     && let Some(path) = rfd::FileDialog::new().add_filter(t("Program", "Programm"), &["exe"]).pick_file()
                     && let Some(name) = path.file_name()
                 {
@@ -329,7 +329,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut c.offset_x).range(config::OFFSET));
                 ui.add(egui::DragValue::new(&mut c.offset_y).range(config::OFFSET));
-                if ui.add_enabled(c.offset_x != 0 || c.offset_y != 0, egui::Button::new((theme::icon_text(icon::CENTER, 14.0), RichText::new(t("Center", "Zentrieren"))))).clicked() {
+                if ui.add_enabled_ui(c.offset_x != 0 || c.offset_y != 0, |ui| theme::icon_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
                     (c.offset_x, c.offset_y) = (0, 0);
                 }
             });
@@ -358,7 +358,7 @@ impl App {
                     Err(e) => self.fail(format!("{} {e}", t("Could not load image:", "Bild nicht geladen:"))),
                 }
             }
-            if ui.add_enabled(!c.image.png.is_empty(), egui::Button::new(theme::icon_text(icon::DELETE, 14.0))).on_hover_text(t("Remove", "Entfernen")).clicked() {
+            if ui.add_enabled_ui(!c.image.png.is_empty(), |ui| theme::icon_only_button(ui, icon::DELETE, t("Remove", "Entfernen"))).inner.clicked() {
                 c.image = ImageLayer::default();
             }
         });
@@ -811,7 +811,7 @@ fn hint(ui: &mut Ui, text: &str) {
 
 fn row_label(ui: &mut Ui, ic: char, text: &str) {
     ui.horizontal(|ui| {
-        ui.label(theme::icon_text(ic, 14.0).color(theme::TEXT_MUTED));
+        ui.label(theme::icon_text(ic, theme::ICON_SIZE).color(theme::TEXT_MUTED));
         ui.label(text);
     });
 }

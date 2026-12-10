@@ -49,6 +49,8 @@ pub const SIZE_BODY: f32 = 13.5;
 pub const SIZE_SECTION: f32 = 15.0;
 pub const SIZE_APP_NAME: f32 = 17.0;
 pub const SIZE_TITLE: f32 = 22.0;
+/// Icons inside buttons and row labels.
+pub const ICON_SIZE: f32 = 14.0;
 /// Downward glyph shift for Bahnschrift, as a share of the font size.
 const BAHNSCHRIFT_Y_OFFSET: f32 = 0.16;
 
@@ -227,9 +229,14 @@ pub fn icon_text(c: char, size: f32) -> RichText {
     RichText::new(c.to_string()).family(icon_family()).size(size)
 }
 
+/// Icon without a label; the tooltip names the action.
+pub fn icon_only_button(ui: &mut Ui, icon: char, tip: &str) -> Response {
+    ui.add(egui::Button::new(icon_text(icon, ICON_SIZE))).on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
 /// Icon + label in the default (RAISED) style.
 pub fn icon_button(ui: &mut Ui, icon: char, label: &str) -> Response {
-    ui.add(egui::Button::new((icon_text(icon, 14.0), RichText::new(label))))
+    ui.add(egui::Button::new((icon_text(icon, ICON_SIZE), RichText::new(label))))
 }
 
 /// The page's one main action: ACCENT fill, ACCENT_FG label, with hover and press states.
@@ -253,14 +260,14 @@ fn filled_button(ui: &mut Ui, icon: char, label: &str, fill: Color32, fg: Color3
             state.bg_fill = f;
             state.fg_stroke = Stroke::new(1.5, fg);
         }
-        ui.add(egui::Button::new((icon_text(icon, 14.0), RichText::new(label).family(semibold_family()))))
+        ui.add(egui::Button::new((icon_text(icon, ICON_SIZE), RichText::new(label).family(semibold_family()))))
     })
     .inner
 }
 
 /// Text-like button (no plate until hovered), for low-weight actions.
 pub fn quiet_button(ui: &mut Ui, icon: char, icon_color: Color32, label: &str) -> Response {
-    ui.add(egui::Button::new((icon_text(icon, 14.0).color(icon_color), RichText::new(label))).frame_when_inactive(false))
+    ui.add(egui::Button::new((icon_text(icon, ICON_SIZE).color(icon_color), RichText::new(label))).frame_when_inactive(false))
 }
 
 /// SURFACE plane lifted by SHADOW_CARD.
