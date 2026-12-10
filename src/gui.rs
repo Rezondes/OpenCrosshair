@@ -327,8 +327,8 @@ impl App {
                 "Verschiebt das Crosshair von der Bildschirmmitte, in Pixeln.",
             ));
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut c.offset_x).range(-500..=500));
-                ui.add(egui::DragValue::new(&mut c.offset_y).range(-500..=500));
+                ui.add(egui::DragValue::new(&mut c.offset_x).range(config::OFFSET));
+                ui.add(egui::DragValue::new(&mut c.offset_y).range(config::OFFSET));
                 if ui.add_enabled(c.offset_x != 0 || c.offset_y != 0, egui::Button::new((theme::icon_text(icon::CENTER, 14.0), RichText::new(t("Center", "Zentrieren"))))).clicked() {
                     (c.offset_x, c.offset_y) = (0, 0);
                 }
@@ -365,7 +365,7 @@ impl App {
         if !c.image.png.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(format!("{}x{} px, {}", c.image.size.0, c.image.size.1, t("scale", "Skalierung")));
-                ui.add(egui::Slider::new(&mut c.image.scale, 0.1..=4.0).suffix("x").step_by(0.05));
+                ui.add(egui::Slider::new(&mut c.image.scale, config::IMAGE_SCALE).suffix("x").step_by(0.05));
             });
         }
         });
@@ -885,11 +885,11 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
 fn lens_editor(ui: &mut Ui, id: &str, lens: &mut Lens, zoom: bool) {
     egui::Grid::new(id).num_columns(2).spacing([theme::SP_3, theme::SP_2]).show(ui, |ui| {
         ui.label(t("Radius", "Radius"));
-        ui.add(egui::Slider::new(&mut lens.radius, 10..=400).suffix(" px"));
+        ui.add(egui::Slider::new(&mut lens.radius, config::LENS_RADIUS).suffix(" px"));
         ui.end_row();
         if zoom {
             ui.label(t("Magnification", "Vergrößerung"));
-            ui.add(egui::Slider::new(&mut lens.factor, 1.0..=10.0).suffix("x").step_by(0.25));
+            ui.add(egui::Slider::new(&mut lens.factor, config::ZOOM_FACTOR).suffix("x").step_by(0.25));
             ui.end_row();
         }
         slider(ui, t("Border", "Rand"), &mut lens.border, 0..=10);

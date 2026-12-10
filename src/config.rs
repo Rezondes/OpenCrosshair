@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use crate::i18n::t;
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 /// RGBA, not premultiplied.
@@ -17,6 +18,12 @@ pub const SHARE_PREFIX: &str = "OCH1:";
 pub const MAX_LEN: u32 = 200;
 pub const MAX_THICK: u32 = 50;
 pub const MAX_RADIUS: u32 = 400;
+
+// Ranges shared by `sanitize` and the editor's sliders, so the two cannot drift.
+pub const OFFSET: RangeInclusive<i32> = -500..=500;
+pub const IMAGE_SCALE: RangeInclusive<f32> = 0.1..=4.0;
+pub const LENS_RADIUS: RangeInclusive<u32> = 10..=MAX_RADIUS;
+pub const ZOOM_FACTOR: RangeInclusive<f32> = 1.0..=10.0;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -360,8 +367,8 @@ impl Crosshair {
         truncate_chars(&mut self.game, 260);
         self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
         self.rotation = finite(self.rotation, 0.0).rem_euclid(360.0);
-        self.offset_x = self.offset_x.clamp(-500, 500);
-        self.offset_y = self.offset_y.clamp(-500, 500);
+        self.offset_x = self.offset_x.clamp(*OFFSET.start(), *OFFSET.end());
+        self.offset_y = self.offset_y.clamp(*OFFSET.start(), *OFFSET.end());
         let l = &mut self.lines;
         l.length = l.length.min(MAX_LEN);
         l.thickness = l.thickness.clamp(1, MAX_THICK);
@@ -373,7 +380,7 @@ impl Crosshair {
         self.ring.thickness = self.ring.thickness.clamp(1, MAX_THICK);
         clamp_outline(&mut self.ring.outline);
         let img = &mut self.image;
-        img.scale = finite(img.scale, 1.0).clamp(0.1, 4.0);
+        img.scale = finite(img.scale, 1.0).clamp(*IMAGE_SCALE.start(), *IMAGE_SCALE.end());
         match img.bytes().as_deref().and_then(ImageLayer::png_size) {
             Some(size) => img.size = size,
             None => *img = ImageLayer::default(),
@@ -424,8 +431,8 @@ fn truncate_chars(s: &mut String, max: usize) {
 
 impl Lens {
     fn sanitize(&mut self) {
-        self.radius = self.radius.clamp(10, MAX_RADIUS);
-        self.factor = if self.factor.is_finite() { self.factor.clamp(1.0, 10.0) } else { 2.0 };
+        self.radius = self.radius.clamp(*LENS_RADIUS.start(), *LENS_RADIUS.end());
+        self.factor = if self.factor.is_finite() { self.factor.clamp(*ZOOM_FACTOR.start(), *ZOOM_FACTOR.end()) } else { 2.0 };
         self.border = self.border.min(MAX_THICK);
     }
 }
