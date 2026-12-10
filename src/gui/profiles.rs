@@ -80,12 +80,7 @@ impl App {
     fn profile_row(&mut self, ui: &mut Ui, cfg: &Config, i: usize) -> bool {
         let p = &cfg.profiles[i];
         let active = i == cfg.active;
-        let mut games = p.games.iter().filter(|g| !g.is_empty());
-        let games = match (games.next(), games.count()) {
-            (None, _) => None,
-            (Some(g), 0) => Some(g.clone()),
-            (Some(g), more) => Some(format!("{g} +{more}")),
-        };
+        let games = games_summary(&p.games);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if games.is_none() { 30.0 } else { 42.0 }), Sense::click());
         let (fill, _) = if active {
             let tint = theme::mix(theme::BG, theme::ACCENT, 0.16);
@@ -151,5 +146,15 @@ impl App {
             self.confirm_delete = None;
             self.ok(format!("\"{name}\" {}", t("deleted.", "gelöscht.")));
         }
+    }
+}
+
+/// A profile's games in a few words: the first, then "+2" for two more; `None` without one.
+pub(super) fn games_summary(games: &[String]) -> Option<String> {
+    let mut games = games.iter().filter(|g| !g.is_empty());
+    match (games.next(), games.count()) {
+        (None, _) => None,
+        (Some(g), 0) => Some(g.clone()),
+        (Some(g), more) => Some(format!("{g} +{more}")),
     }
 }

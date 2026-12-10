@@ -1,35 +1,75 @@
-//! Crosshair editor and its preview.
+//! Crosshair page: the parts panel, the preview stage and the setup cards.
 
-use super::{App, card_full, card_title, reset_button, slider, title_row};
+use super::{App, card_full, fold_card, reset_button, slider, title_row};
 use crate::config::{self, Bind, Config, Crosshair, DotShape, Hotkeys, ImageLayer, KeyMode, Outline, Rgba};
 use crate::i18n::t;
 use crate::{input, render};
 use crate::theme::{self, icon};
-use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Id, Rect, RichText, Sense, TextureOptions, Ui, vec2};
 use std::time::{Duration, Instant};
 
 /// Largest preview magnification; smaller boxes step down so the whole crosshair fits.
 const PREVIEW_ZOOM_MAX: f32 = 4.0;
-/// Editor column bounds on the crosshair page.
-const EDITOR_MIN: f32 = 340.0;
-const EDITOR_MAX: f32 = 420.0;
-/// Preview box bounds; it takes the room the editor leaves.
+/// Width bounds of the parts panel and of the setup column.
+const PANEL_MIN: f32 = 340.0;
+const PANEL_MAX: f32 = 400.0;
+/// The stage's least width once the setup cards get a column of their own.
+const STAGE_MIN: f32 = 360.0;
+/// Preview box bounds.
 const PREVIEW_MIN: f32 = 200.0;
 const PREVIEW_MAX: f32 = 640.0;
 
+/// A part of the crosshair, as the segments of the parts panel name them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Part {
+    Lines,
+    Dot,
+    Circle,
+    Image,
+    Layers,
+}
+
+/// Column widths of the page. `setup` is 0 when the setup cards sit on top of the parts
+/// panel instead of in a column of their own.
+#[derive(Debug, PartialEq)]
+struct Zones {
+    parts: f32,
+    stage: f32,
+    setup: f32,
+}
+
+/// The columns for a content width `w`: from two panels and the least stage on, three
+/// columns, the panels growing once the stage holds the largest box; below that two.
+fn zones(w: f32) -> Zones {
+    let gaps = 2.0 * theme::SP_4;
+    if w < 2.0 * PANEL_MIN + STAGE_MIN + gaps {
+        return Zones { parts: PANEL_MIN, stage: w - PANEL_MIN - theme::SP_4, setup: 0.0 };
+    }
+    let side = ((w - gaps - PREVIEW_MAX - 2.0 * theme::SP_3) / 2.0).clamp(PANEL_MIN, PANEL_MAX);
+    Zones { parts: side, stage: w - 2.0 * side - gaps, setup: side }
+}
+
+/// The preview box's side in a stage card of `width` x `height`, with `below` the room
+/// under the box (toolbar and the gap to it).
+fn box_side(width: f32, height: f32, below: f32) -> f32 {
+    let pad = 2.0 * theme::SP_3;
+    (width - pad).min(height - below - pad).clamp(PREVIEW_MIN, PREVIEW_MAX)
+}
+
 impl App {
-    fn preview(&mut self, ui: &mut Ui, c: &Crosshair, box_side: f32) {
+    /// Renders the preview texture of `c` anew when it or its animation time changed.
+    fn update_preview(&mut self, ctx: &egui::Context, c: &Crosshair) {
         // Layer animations play here as on the overlay, at the pace of `animation_gap`;
         // an edit shows at once.
         let at_ms = if c.animated() { self.anim_ms() } else { 0 };
         if c.animated() && self.anim_since.is_some() {
-            ui.ctx().request_repaint_after(render::ANIMATION_FRAME);
+            ctx.request_repaint_after(render::ANIMATION_FRAME);
         }
         let due_in = self.preview_due.map_or(Duration::ZERO, |d| d.saturating_duration_since(Instant::now()));
         let (same, same_time) = self.preview.as_ref().map_or((false, false), |(p, at, _)| (p == c, *at == at_ms));
         if same && !same_time && !due_in.is_zero() {
             // Paced: this time shows once it is due, also when paused after a scrub.
-            ui.ctx().request_repaint_after(due_in);
+            ctx.request_repaint_after(due_in);
         } else if !(same && same_time) {
             let started = Instant::now();
             let pm = render::crosshair_at(&Crosshair { offset_x: 0, offset_y: 0, ..c.clone() }, at_ms);
@@ -37,14 +77,32 @@ impl App {
             let side = pm.width() as usize;
             // Real alpha, so the backdrop and centre guides show through; nearest keeps pixels sharp.
             let img = egui::ColorImage::from_rgba_premultiplied([side, side], pm.data());
-            let tex = ui.ctx().load_texture("preview", img, TextureOptions::NEAREST);
+            let tex = ctx.load_texture("preview", img, TextureOptions::NEAREST);
             self.preview = Some((c.clone(), at_ms, tex));
         }
-        let (_, _, tex) = self.preview.as_ref().unwrap();
+    }
+
+    /// The stage: the crosshair on a backdrop in a square box as large as the column allows,
+    /// the backdrop and guide toggles and the magnification under it. It never scrolls.
+    fn stage(&mut self, ui: &mut Ui, c: &Crosshair) {
+        self.update_preview(ui.ctx(), c);
+        let tex = self.preview.as_ref().expect("just rendered").2.clone();
+        // Under the box: the toolbar as tall as it was last frame (it wraps when narrow).
+        let toolbar_id = Id::unique("stage_toolbar");
+        let toolbar = ui.data(|d| d.get_temp::<f32>(toolbar_id)).unwrap_or(ui.spacing().interact_size.y);
+        let below = toolbar + ui.spacing().item_spacing.y;
+        // A gap to the window's bottom edge, as between cards.
+        let height = ui.available_height() - theme::SP_3;
+        let box_side = box_side(ui.available_width(), height, below);
+        // Width-bound, the card sits in the middle of the height.
+        let card = box_side + below + 2.0 * theme::SP_3;
+        if height > card {
+            ui.add_space((height - card) / 2.0);
+        }
+        let inner = ui.available_width() - 2.0 * theme::SP_3;
         theme::card().show(ui, |ui| {
-            title_row(ui, |ui| ui.label(theme::section_title(t("Preview", "Vorschau"))));
-            ui.add_space(theme::SP_1);
-            let (rect, _) = ui.allocate_exact_size(vec2(box_side, box_side), Sense::hover());
+            ui.set_width(inner);
+            let rect = ui.vertical_centered(|ui| ui.allocate_exact_size(vec2(box_side, box_side), Sense::hover()).0).inner;
             let bg = theme::PREVIEW_BGS[self.preview_bg];
             let painter = ui.painter().with_clip_rect(rect);
             painter.rect_filled(rect, theme::R_CONTROL, bg);
@@ -68,78 +126,125 @@ impl App {
             let img_rect = Rect::from_min_size(center - vec2(before_middle, before_middle), vec2(side as f32 * px, side as f32 * px));
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             painter.image(tex.id(), img_rect, uv, Color32::WHITE);
-            ui.add_space(theme::SP_1);
-            // Wraps on a small preview instead of widening the card past it.
-            ui.set_max_width(box_side);
-            ui.horizontal_wrapped(|ui| {
-                for (i, name) in [t("Dark", "Dunkel"), t("Gray", "Grau"), t("Light", "Hell")].into_iter().enumerate() {
-                    ui.selectable_value(&mut self.preview_bg, i, name);
-                }
-                ui.add_space(theme::SP_2);
-                ui.checkbox(&mut self.center_guides, t("Centre lines", "Mittellinien"));
-            });
-            ui.label(RichText::new(format!("{zoom}x")).small().color(theme::TEXT_MUTED));
+            let (bg_choice, guides) = (&mut self.preview_bg, &mut self.center_guides);
+            let height = ui
+                .scope(|ui| {
+                    egui::Sides::new().shrink_left().show(
+                        ui,
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for (i, name) in [t("Dark", "Dunkel"), t("Gray", "Grau"), t("Light", "Hell")].into_iter().enumerate() {
+                                    ui.selectable_value(bg_choice, i, name);
+                                }
+                                ui.add_space(theme::SP_2);
+                                ui.checkbox(guides, t("Centre lines", "Mittellinien"));
+                            });
+                        },
+                        |ui| ui.label(RichText::new(format!("{zoom}x")).small().color(theme::TEXT_MUTED)),
+                    );
+                })
+                .response
+                .rect
+                .height();
+            if (height - toolbar).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(toolbar_id, height));
+                ui.ctx().request_discard("stage toolbar height");
+            }
         });
     }
 
-    /// Editor left, preview right. The preview takes the room the editor leaves;
-    /// wide windows split the editor into two columns instead of leaving a void.
+    /// Two columns below three panels' room: the parts panel with the setup cards on top,
+    /// and the stage. Wider, the setup cards get their own column right of the stage.
     pub(super) fn crosshair_tab(&mut self, ui: &mut Ui, cfg: &mut Config) {
         let active = cfg.active;
-        let avail = ui.available_width();
-        let card_pad = 2.0 * theme::SP_3;
-        let two_columns = avail >= 2.0 * EDITOR_MIN + 2.0 * theme::SP_4 + PREVIEW_MAX * 0.6 + card_pad;
-        let columns = if two_columns { 2.0 } else { 1.0 };
-        let editor = ((avail - PREVIEW_MIN - card_pad - theme::SP_4 * columns) / columns).clamp(EDITOR_MIN, EDITOR_MAX);
-        let editor_total = editor * columns + theme::SP_4 * (columns - 1.0);
-        // The preview also stops at the height that keeps its controls on screen.
-        let preview = (avail - editor_total - theme::SP_4 - card_pad).min(ui.available_height() - 110.0).clamp(PREVIEW_MIN, PREVIEW_MAX);
-        // add_space comes on top of the item spacing; the widths above count SP_4 per gap.
+        let keys = cfg.hotkeys;
+        let z = zones(ui.available_width());
+        // add_space comes on top of the item spacing; the zones count SP_4 per gap.
         let gap = theme::SP_4 - ui.spacing().item_spacing.x;
+        let c = &mut cfg.profiles[active];
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(editor_total);
-                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                    // Leave a lane for the scroll bar so it never sits on a card edge.
-                    let lane = ui.available_width() - theme::SP_3;
-                    let keys = cfg.hotkeys;
-                    let c = &mut cfg.profiles[active];
-                    if two_columns {
-                        let col = (lane - theme::SP_4) / 2.0;
-                        ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(col);
-                                self.profile_editor(ui, c, &keys, active);
-                                size_and_position_editor(ui, c);
-                                lines_editor(ui, c, &keys);
-                            });
-                            ui.add_space(gap);
-                            ui.vertical(|ui| {
-                                ui.set_width(col);
-                                dot_and_ring_editor(ui, c);
-                                self.image_editor(ui, c);
-                                self.layers_editor(ui, c);
-                            });
-                        });
-                    } else {
-                        ui.set_max_width(lane);
-                        self.profile_editor(ui, c, &keys, active);
-                        size_and_position_editor(ui, c);
-                        lines_editor(ui, c, &keys);
-                        dot_and_ring_editor(ui, c);
-                        self.image_editor(ui, c);
-                        self.layers_editor(ui, c);
+                ui.set_width(z.parts);
+                column_scroll(ui, "parts", |ui| {
+                    if z.setup == 0.0 {
+                        self.setup_cards(ui, c, &keys, active, true);
                     }
-                    ui.add_space(theme::SP_4);
+                    self.parts_panel(ui, c, &keys);
                 });
             });
             ui.add_space(gap);
-            ui.vertical(|ui| self.preview(ui, &cfg.profiles[active], preview));
+            ui.vertical(|ui| {
+                ui.set_width(z.stage);
+                self.stage(ui, c);
+            });
+            if z.setup > 0.0 {
+                ui.add_space(gap);
+                ui.vertical(|ui| {
+                    ui.set_width(z.setup);
+                    column_scroll(ui, "setup", |ui| self.setup_cards(ui, c, &keys, active, false));
+                });
+            }
         });
     }
 
-    fn image_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
+    /// The segments, then the selected part's settings in the same card; for layers, the
+    /// selected layer's cards follow.
+    fn parts_panel(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
         card_full(ui, |ui| {
+            self.part_tabs(ui, c);
+            ui.add_space(theme::SP_1);
+            match self.part {
+                Part::Lines => lines_editor(ui, c, keys),
+                Part::Dot => dot_editor(ui, c),
+                Part::Circle => ring_editor(ui, c),
+                Part::Image => self.image_editor(ui, c),
+                Part::Layers => self.layers_list(ui, c),
+            }
+        });
+        if self.part == Part::Layers {
+            self.layer_cards(ui, c);
+        }
+    }
+
+    /// One segment per part, a dot before each lit while the part is drawn; layers show
+    /// their count instead.
+    fn part_tabs(&mut self, ui: &mut Ui, c: &Crosshair) {
+        let on_off = |on: bool| if on { t("on", "an") } else { t("off", "aus") };
+        let layers = format!("{} {}", t("Layers", "Ebenen"), c.layers.len());
+        let parts = [
+            (Part::Lines, t("Lines", "Linien").to_string(), Some(c.lines.visible())),
+            (Part::Dot, t("Dot", "Punkt").to_string(), Some(c.dot.enabled)),
+            (Part::Circle, t("Circle", "Kreis").to_string(), Some(c.ring.enabled)),
+            (Part::Image, t("Image", "Bild").to_string(), Some(!c.image.png.is_empty())),
+            (Part::Layers, layers, None),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(theme::SP_1, theme::SP_1);
+            for (part, name, lit) in parts {
+                let tip = match lit {
+                    Some(on) => format!("{name}: {}", on_off(on)),
+                    None => name.clone(),
+                };
+                if segment(ui, &name, lit, self.part == part).on_hover_text(tip).clicked() {
+                    self.part = part;
+                }
+            }
+        });
+    }
+
+    /// "Size and position" and "Profile". `fold`: on top of the parts panel, as cards that
+    /// fold, the profile first and folded; otherwise in their own column, open.
+    fn setup_cards(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys, i: usize, fold: bool) {
+        if fold {
+            self.profile_card(ui, c, keys, i, true);
+        }
+        size_card(ui, c, fold);
+        if !fold {
+            self.profile_card(ui, c, keys, i, false);
+        }
+    }
+
+    fn image_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
         title_row(ui, |ui| ui.label(theme::section_title(t("Image", "Bild"))));
         ui.add_space(theme::SP_1);
         let side = config::MAX_IMAGE_SIDE;
@@ -176,8 +281,52 @@ impl App {
                 ui.end_row();
             });
         }
-        });
     }
+}
+
+/// A column's own vertical scroll area, with a lane for the scroll bar so it never sits on
+/// a card edge.
+fn column_scroll(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, true]).show(ui, |ui| {
+        ui.set_max_width(ui.available_width() - theme::SP_3);
+        add(ui);
+        ui.add_space(theme::SP_4);
+    });
+}
+
+/// One segment of a segmented control: a `lit` dot (filled ACCENT while on, a CONTROL ring
+/// while off; none without), then the name. Space and Enter press it like a click.
+fn segment(ui: &mut Ui, name: &str, lit: Option<bool>, selected: bool) -> egui::Response {
+    const DOT: f32 = 6.0;
+    let color = if selected || lit != Some(false) { theme::TEXT } else { theme::TEXT_MUTED };
+    let galley = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(theme::SIZE_BODY), color);
+    let dot = if lit.is_some() { DOT + theme::SP_2 } else { 0.0 };
+    let size = vec2(theme::SP_3 + dot + galley.size().x + theme::SP_3, ui.spacing().interact_size.y);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (fill, _) = if selected {
+        let tint = theme::mix(theme::SURFACE, theme::ACCENT, 0.16);
+        theme::interaction_fill(ui, &resp, tint, tint, false)
+    } else {
+        theme::interaction_fill(ui, &resp, theme::RAISED, theme::hover_fill(theme::RAISED), true)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::R_CONTROL, fill);
+    if resp.has_focus() {
+        painter.rect_stroke(rect, theme::R_CONTROL, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+    let mut x = rect.left() + theme::SP_3;
+    if let Some(on) = lit {
+        let c = egui::pos2(x + DOT / 2.0, rect.center().y);
+        if on {
+            painter.circle_filled(c, DOT / 2.0, theme::ACCENT);
+        } else {
+            painter.circle_stroke(c, DOT / 2.0 - 0.75, egui::Stroke::new(1.5, theme::CONTROL));
+        }
+        x += dot;
+    }
+    painter.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, name));
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
@@ -218,7 +367,7 @@ fn lines_editor(ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys) {
     }
 }
 
-fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
+fn dot_editor(ui: &mut Ui, c: &mut Crosshair) {
     // Lines and dot share one center; mixed odd/even sizes cannot be both centered and sharp.
     let parity_clash = c.lines.visible() && c.dot.shape == DotShape::Square && c.lines.thickness.get() % 2 != c.dot.size.get() % 2;
     let default = Crosshair::default();
@@ -246,6 +395,10 @@ fn dot_and_ring_editor(ui: &mut Ui, c: &mut Crosshair) {
     if reset {
         *d = default.dot;
     }
+}
+
+fn ring_editor(ui: &mut Ui, c: &mut Crosshair) {
+    let default = Crosshair::default();
     let changed = c.ring != default.ring;
     let r = &mut c.ring;
     let reset = section(ui, "ring", t("Circle", "Kreis"), &mut r.enabled, changed, |ui| {
@@ -302,20 +455,20 @@ fn adaptive_toggle(ui: &mut Ui, adaptive: &mut bool) {
     ));
 }
 
-/// A card switched by the checkbox in its title, with a reset button (see [`reset_button`]);
-/// true when that was clicked, `changed` enables it.
+/// A part's settings, switched by the checkbox in their title, with a reset button (see
+/// [`reset_button`]); true when that was clicked, `changed` enables it. While off, one
+/// line says how to edit them.
 fn section(ui: &mut Ui, id: &str, title: &str, enabled: &mut bool, changed: bool, body: impl FnOnce(&mut Ui)) -> bool {
-    let mut reset = false;
-    card_full(ui, |ui| {
-        title_row(ui, |ui| {
-            ui.checkbox(enabled, theme::section_title(title));
-            reset = reset_button(ui, changed);
-        });
-        if *enabled {
-            ui.add_space(theme::SP_1);
-            form_grid(id).show(ui, body);
-        }
+    let reset = title_row(ui, |ui| {
+        ui.checkbox(enabled, theme::section_title(title));
+        reset_button(ui, changed)
     });
+    ui.add_space(theme::SP_1);
+    if *enabled {
+        form_grid(id).show(ui, body);
+    } else {
+        ui.label(RichText::new(t("Off. Turn on to edit.", "Aus. Zum Bearbeiten einschalten.")).color(theme::TEXT_MUTED));
+    }
     reset
 }
 
@@ -328,10 +481,20 @@ pub(super) fn form_grid(id: &str) -> egui::Grid {
 }
 
 impl App {
-    fn profile_editor(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys, i: usize) {
-        card_full(ui, |ui| {
-        title_row(ui, |ui| ui.label(theme::section_title(t("Profile", "Profil"))));
-        ui.add_space(theme::SP_1);
+    /// The profile card; folded, its title row sums it up: name, games and key.
+    fn profile_card(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys, i: usize, fold: bool) {
+        let name = if c.name.trim().is_empty() { t("(unnamed)", "(ohne Namen)").to_string() } else { c.name.clone() };
+        let key = (c.hotkey.key != 0).then(|| input::hotkey_name(&c.hotkey));
+        let summary = [Some(name), super::profiles::games_summary(&c.games), key].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        let header = |ui: &mut Ui, open: bool| {
+            if !open {
+                ui.add(egui::Label::new(RichText::new(summary).color(theme::TEXT_MUTED)).truncate());
+            }
+        };
+        fold_card(ui, Id::unique("setup_profile"), t("Profile", "Profil"), fold.then_some(false), header, |ui| self.profile_form(ui, c, keys, i));
+    }
+
+    fn profile_form(&mut self, ui: &mut Ui, c: &mut Crosshair, keys: &Hotkeys, i: usize) {
         form_grid("profile").show(ui, |ui| {
             ui.label(t("Name", "Name"));
             ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(theme::FIELD_W));
@@ -358,7 +521,7 @@ impl App {
             ui.label(t("Key", "Taste"));
             ui.horizontal(|ui| self.key_field(ui, Bind::Profile(i), &mut c.hotkey, Some(theme::FIELD_W)));
             ui.end_row();
-            ui.label(t("Cycling", "Durchschalten"));
+            ui.label(t("Cycling", "Durchlauf"));
             let keys_named = format!("{} / {}", input::hotkey_name(&keys.next_profile), input::hotkey_name(&keys.prev_profile));
             ui.checkbox(&mut c.skip_cycle, format!("{} ({keys_named})", t("skip", "überspringen"))).on_hover_text(t(
                 "The next and previous profile keys pass this profile by. A game, the tray and this window still switch to it.",
@@ -379,7 +542,6 @@ impl App {
             let label = format!("{} ({} {how})", t("hide", "ausblenden"), input::hotkey_name(&keys.aim));
             ui.checkbox(&mut c.hide_while_aiming, label);
             ui.end_row();
-        });
         });
     }
 }
@@ -471,12 +633,17 @@ fn running_programs(ui: &Ui) -> Vec<String> {
     })
 }
 
-fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {
-    card_full(ui, |ui| {
+/// Scale, rotation and offset, with a reset in the title row; `fold`: a card that folds.
+fn size_card(ui: &mut Ui, c: &mut Crosshair, fold: bool) {
     let d = Crosshair::default();
-    if card_title(ui, t("Size and position", "Größe und Position"), (c.scale, c.rotation, c.offset_x, c.offset_y) != (d.scale, d.rotation, d.offset_x, d.offset_y)) {
+    let changed = (c.scale, c.rotation, c.offset_x, c.offset_y) != (d.scale, d.rotation, d.offset_x, d.offset_y);
+    let header = |ui: &mut Ui, _| reset_button(ui, changed);
+    if fold_card(ui, Id::unique("setup_size"), t("Size and position", "Größe und Position"), fold.then_some(true), header, |ui| size_form(ui, c)) {
         (c.scale, c.rotation, c.offset_x, c.offset_y) = (d.scale, d.rotation, d.offset_x, d.offset_y);
     }
+}
+
+fn size_form(ui: &mut Ui, c: &mut Crosshair) {
     form_grid("size_and_position").show(ui, |ui| {
         ui.label(t("Scale", "Skalierung")).on_hover_text(t(
             "Scales the whole crosshair: lines, dot, circle, outlines and image.",
@@ -494,11 +661,33 @@ fn size_and_position_editor(ui: &mut Ui, c: &mut Crosshair) {
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut c.offset_x).range(config::OFFSET));
             ui.add(egui::DragValue::new(&mut c.offset_y).range(config::OFFSET));
-            if ui.add_enabled_ui(c.offset_x != 0 || c.offset_y != 0, |ui| theme::icon_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
+            if ui.add_enabled_ui(c.offset_x != 0 || c.offset_y != 0, |ui| theme::icon_only_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
                 (c.offset_x, c.offset_y) = (0, 0);
             }
         });
         ui.end_row();
     });
-    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_pages_put_the_setup_on_the_parts_and_wide_ones_give_it_a_column() {
+        // An 860 px window: two columns, the stage takes what the parts panel leaves.
+        assert_eq!(zones(602.0), Zones { parts: 340.0, stage: 242.0, setup: 0.0 });
+        assert_eq!(zones(1079.0).setup, 0.0);
+        // From two panels and the least stage on, three columns.
+        assert_eq!(zones(1080.0), Zones { parts: 340.0, stage: 360.0, setup: 340.0 });
+        // The panels grow once the stage holds the largest box, up to PANEL_MAX.
+        assert_eq!(zones(2.0 * 370.0 + 2.0 * theme::SP_4 + PREVIEW_MAX + 2.0 * theme::SP_3).parts, 370.0);
+        let wide = zones(3000.0);
+        assert_eq!((wide.parts, wide.setup), (PANEL_MAX, PANEL_MAX));
+        // The box: bound by the width or by the height, never past its bounds.
+        assert_eq!(box_side(242.0, 1000.0, 36.0), 218.0);
+        assert_eq!(box_side(1000.0, 400.0, 36.0), 340.0);
+        assert_eq!(box_side(100.0, 100.0, 36.0), PREVIEW_MIN);
+        assert_eq!(box_side(5000.0, 5000.0, 36.0), PREVIEW_MAX);
+    }
 }

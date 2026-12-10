@@ -41,9 +41,10 @@ pub const VALUE_W: f32 = 52.0;
 /// edges line up down a card.
 pub const FIELD_W: f32 = SLIDER_W + SP_2 + VALUE_W;
 /// Least width of a form grid's label column on the Crosshair page, so the controls of
-/// stacked cards start at one x: the longest English label there ("While aiming") at
-/// SIZE_BODY. The narrowest card (304 px inside) holds it plus SP_3 plus FIELD_W.
-pub const FORM_LABEL_W: f32 = 78.0;
+/// stacked cards start at one x: the longest English label there ("While aiming", 78.2 px)
+/// at SIZE_BODY. The narrowest card (304 px inside) holds it plus SP_3 plus FIELD_W, with
+/// 3 px to spare for a longer German label.
+pub const FORM_LABEL_W: f32 = 79.0;
 
 // Shape.
 pub const R_CONTROL: u8 = 6;
@@ -222,7 +223,7 @@ fn visuals() -> egui::Visuals {
 }
 
 /// Hover: 10 % toward white. Smaller steps vanish on the dark planes.
-fn hover_fill(c: Color32) -> Color32 {
+pub fn hover_fill(c: Color32) -> Color32 {
     mix(c, Color32::WHITE, 0.10)
 }
 

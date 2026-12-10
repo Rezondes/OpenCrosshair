@@ -2,82 +2,87 @@
 //! pixel art and its animation.
 
 use super::crosshair::{form_grid, outline, part_color};
-use super::{App, card_full, slider, title_row};
+use super::{App, card_full, fold_card, slider, title_row};
 use crate::config::{self, Animation, Crosshair, Layer, PixelArt, Rgba, Shape};
 use crate::i18n::t;
 use crate::theme::{self, icon};
 use eframe::egui::{self, Align2, CursorIcon, Layout, Rect, RichText, Sense, Ui, vec2};
 
 impl App {
-    pub(super) fn layers_editor(&mut self, ui: &mut Ui, c: &mut Crosshair) {
+    /// The layer list, in the parts card: the title with "Add layer", the rows, then
+    /// move, duplicate and delete for the selected layer.
+    pub(super) fn layers_list(&mut self, ui: &mut Ui, c: &mut Crosshair) {
         // The config can change under the selection (profile switch by hotkey, tray, game).
         self.layer = self.layer.min(c.layers.len().saturating_sub(1));
-        card_full(ui, |ui| {
-            title_row(ui, |ui| {
-                ui.label(theme::section_title(t("Layers", "Ebenen")));
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let room = c.layers.len() < config::MAX_LAYERS;
-                    let full = format!("{} {}.", t("At most", "Höchstens"), config::MAX_LAYERS);
-                    ui.add_enabled_ui(room, |ui| {
-                        ui.menu_button((theme::icon_text(icon::ADD, theme::ICON_SIZE), RichText::new(t("Add layer", "Ebene hinzufügen"))), |ui| {
-                            for shape in Shape::kinds() {
-                                if ui.button(shape.kind_name()).clicked() {
-                                    // Starts in the crosshair's color, so it fits in.
-                                    let (name, color) = (format!("{} {}", shape.kind_name(), c.layers.len() + 1), c.main_color());
-                                    c.layers.push(Layer { name, shape, color, ..Layer::default() });
-                                    self.layer = c.layers.len() - 1;
-                                    ui.close();
-                                }
+        title_row(ui, |ui| {
+            ui.label(theme::section_title(t("Layers", "Ebenen")));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let room = c.layers.len() < config::MAX_LAYERS;
+                let full = format!("{} {}.", t("At most", "Höchstens"), config::MAX_LAYERS);
+                ui.add_enabled_ui(room, |ui| {
+                    ui.menu_button((theme::icon_text(icon::ADD, theme::ICON_SIZE), RichText::new(t("Add layer", "Ebene hinzufügen"))), |ui| {
+                        for shape in Shape::kinds() {
+                            if ui.button(shape.kind_name()).clicked() {
+                                // Starts in the crosshair's color, so it fits in.
+                                let (name, color) = (format!("{} {}", shape.kind_name(), c.layers.len() + 1), c.main_color());
+                                c.layers.push(Layer { name, shape, color, ..Layer::default() });
+                                self.layer = c.layers.len() - 1;
+                                ui.close();
                             }
-                        })
+                        }
                     })
-                    .response
-                    .on_disabled_hover_text(full);
-                });
-            });
-            ui.add_space(theme::SP_1);
-            if c.layers.is_empty() {
-                ui.label(RichText::new(t("Extra shapes drawn over the lines, dot, circle and image.", "Zusätzliche Formen über Linien, Punkt, Kreis und Bild.")).small().color(theme::TEXT_MUTED));
-                return;
-            }
-            ui.label(RichText::new(t("The top row lies on top.", "Die oberste Zeile liegt oben.")).small().color(theme::TEXT_MUTED));
-            // Shown top layer first: the list reads like the stack it draws.
-            ui.scope(|ui| {
-                // Rows of one list sit close; the card's 8 px rhythm is for separate rows.
-                ui.spacing_mut().item_spacing.y = theme::SP_1;
-                for i in (0..c.layers.len()).rev() {
-                    if layer_row(ui, &mut c.layers[i], i == self.layer) {
-                        self.layer = i;
-                    }
-                }
-            });
-            // The last row's gap is the list's SP_1; with this the buttons sit SP_3 below.
-            ui.add_space(theme::SP_2);
-            let (i, n) = (self.layer, c.layers.len());
-            ui.horizontal(|ui| {
-                if ui.add_enabled_ui(i + 1 < n, |ui| theme::icon_only_button(ui, icon::UP, t("Move up", "Nach oben"))).inner.clicked() {
-                    c.layers.swap(i, i + 1);
-                    self.layer += 1;
-                }
-                if ui.add_enabled_ui(i > 0, |ui| theme::icon_only_button(ui, icon::DOWN, t("Move down", "Nach unten"))).inner.clicked() {
-                    c.layers.swap(i, i - 1);
-                    self.layer -= 1;
-                }
-                if ui.add_enabled_ui(n < config::MAX_LAYERS, |ui| theme::icon_only_button(ui, icon::COPY, t("Duplicate", "Duplizieren"))).inner.clicked() {
-                    let mut copy = c.layers[i].clone();
-                    copy.name.push_str(t(" copy", " Kopie"));
-                    c.layers.insert(i + 1, copy);
-                    self.layer += 1;
-                }
-                // Apart from the others, at the far end.
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete layer", "Ebene löschen")).clicked() {
-                        c.layers.remove(i);
-                        self.layer = i.saturating_sub(1);
-                    }
-                });
+                })
+                .response
+                .on_disabled_hover_text(full);
             });
         });
+        ui.add_space(theme::SP_1);
+        if c.layers.is_empty() {
+            ui.label(RichText::new(t("Extra shapes drawn over the lines, dot, circle and image.", "Zusätzliche Formen über Linien, Punkt, Kreis und Bild.")).small().color(theme::TEXT_MUTED));
+            return;
+        }
+        ui.label(RichText::new(t("The top row lies on top.", "Die oberste Zeile liegt oben.")).small().color(theme::TEXT_MUTED));
+        // Shown top layer first: the list reads like the stack it draws.
+        ui.scope(|ui| {
+            // Rows of one list sit close; the card's 8 px rhythm is for separate rows.
+            ui.spacing_mut().item_spacing.y = theme::SP_1;
+            for i in (0..c.layers.len()).rev() {
+                if layer_row(ui, &mut c.layers[i], i == self.layer) {
+                    self.layer = i;
+                }
+            }
+        });
+        // The last row's gap is the list's SP_1; with this the buttons sit SP_3 below.
+        ui.add_space(theme::SP_2);
+        let (i, n) = (self.layer, c.layers.len());
+        ui.horizontal(|ui| {
+            if ui.add_enabled_ui(i + 1 < n, |ui| theme::icon_only_button(ui, icon::UP, t("Move up", "Nach oben"))).inner.clicked() {
+                c.layers.swap(i, i + 1);
+                self.layer += 1;
+            }
+            if ui.add_enabled_ui(i > 0, |ui| theme::icon_only_button(ui, icon::DOWN, t("Move down", "Nach unten"))).inner.clicked() {
+                c.layers.swap(i, i - 1);
+                self.layer -= 1;
+            }
+            if ui.add_enabled_ui(n < config::MAX_LAYERS, |ui| theme::icon_only_button(ui, icon::COPY, t("Duplicate", "Duplizieren"))).inner.clicked() {
+                let mut copy = c.layers[i].clone();
+                copy.name.push_str(t(" copy", " Kopie"));
+                c.layers.insert(i + 1, copy);
+                self.layer += 1;
+            }
+            // Apart from the others, at the far end.
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Delete layer", "Ebene löschen")).clicked() {
+                    c.layers.remove(i);
+                    self.layer = i.saturating_sub(1);
+                }
+            });
+        });
+    }
+
+    /// The selected layer's cards under the parts card: its settings, its pixel art, its
+    /// animation.
+    pub(super) fn layer_cards(&mut self, ui: &mut Ui, c: &mut Crosshair) {
         if let Some(l) = c.layers.get_mut(self.layer) {
             layer_editor(ui, l);
             if let Shape::Pixels(art) = &mut l.shape {
@@ -90,18 +95,17 @@ impl App {
     /// The selected layer's keyframes: play or pause and the time strip on top, then the
     /// loop, then the selected keyframe. What plays is the preview; the overlay always plays.
     fn animation_editor(&mut self, ui: &mut Ui, l: &mut Layer) {
-        card_full(ui, |ui| {
-            title_row(ui, |ui| {
-                ui.label(theme::section_title(t("Animation", "Animation")));
-                if l.animation.is_some() {
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Remove", "Entfernen")).on_hover_text(t("Removes every keyframe of this layer.", "Entfernt alle Keyframes dieser Ebene.")).clicked() {
-                            l.animation = None;
-                        }
-                    });
-                }
-            });
-            ui.add_space(theme::SP_1);
+        let animated = l.animation.is_some();
+        // Folds per layer, open at first where the layer has an animation.
+        let header = |ui: &mut Ui, _| {
+            animated
+                && ui
+                    .with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::quiet_button(ui, icon::DELETE, theme::DANGER, t("Remove", "Entfernen")).on_hover_text(t("Removes every keyframe of this layer.", "Entfernt alle Keyframes dieser Ebene.")).clicked()
+                    })
+                    .inner
+        };
+        let remove = fold_card(ui, egui::Id::unique(("layer_animation", self.layer)), t("Animation", "Animation"), Some(animated), header, |ui| {
             let Some(a) = l.animation.as_mut() else {
                 ui.label(RichText::new(t("Moves, turns, scales or fades this layer in a loop, on the overlay and in the preview.", "Bewegt, dreht, skaliert oder blendet diese Ebene in einer Schleife, im Overlay und in der Vorschau.")).small().color(theme::TEXT_MUTED));
                 if theme::icon_button(ui, icon::ADD, t("Animate", "Animieren")).clicked() {
@@ -130,7 +134,11 @@ impl App {
             });
             form_grid("animation").show(ui, |ui| {
                 ui.label(t("Loop", "Schleife"));
-                ui.add(egui::Slider::new(&mut a.length_ms, config::LOOP_MS).suffix(" ms"));
+                ui.scope(|ui| {
+                    // The value box reads up to "10000 ms", 26 px wider than VALUE_W.
+                    ui.spacing_mut().slider_width = theme::SLIDER_W - 26.0;
+                    ui.add(egui::Slider::new(&mut a.length_ms, config::LOOP_MS).suffix(" ms"));
+                });
                 ui.end_row();
                 ui.label(t("Motion", "Bewegung"));
                 ui.checkbox(&mut a.ease, t("ease in and out of keyframes", "an Keyframes sanft an- und auslaufen"));
@@ -189,6 +197,9 @@ impl App {
                 self.keyframe = i.saturating_sub(1);
             }
         });
+        if remove {
+            l.animation = None;
+        }
     }
 }
 
@@ -301,7 +312,7 @@ fn layer_editor(ui: &mut Ui, l: &mut Layer) {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut l.offset_x).range(config::LAYER_OFFSET));
                 ui.add(egui::DragValue::new(&mut l.offset_y).range(config::LAYER_OFFSET));
-                if ui.add_enabled_ui(l.offset_x != 0 || l.offset_y != 0, |ui| theme::icon_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
+                if ui.add_enabled_ui(l.offset_x != 0 || l.offset_y != 0, |ui| theme::icon_only_button(ui, icon::CENTER, t("Center", "Zentrieren"))).inner.clicked() {
                     (l.offset_x, l.offset_y) = (0, 0);
                 }
             });

@@ -57,6 +57,8 @@ pub struct App {
     /// The sidebar's filter by name (shown with many profiles).
     profile_filter: String,
     autostart: Option<bool>,
+    /// Part selected in the parts panel of the Crosshair page.
+    part: crosshair::Part,
     /// Layer selected in the layer editor; may point past the list after a profile switch.
     layer: usize,
     /// Pixel art brush color.
@@ -113,6 +115,7 @@ impl App {
             confirm_delete: None,
             profile_filter: String::new(),
             autostart: None,
+            part: crosshair::Part::Lines,
             layer: 0,
             paint: [255, 255, 255, 255],
             keyframe: 0,
@@ -257,6 +260,41 @@ fn card_title(ui: &mut Ui, title: &str, changed: bool) -> bool {
     });
     ui.add_space(theme::SP_1);
     reset
+}
+
+/// A card titled `title`, `header` adding to its title row (told whether the body shows).
+/// `fold`: the title folds the body away, open at first as given; `None`: a plain card.
+fn fold_card<R>(ui: &mut Ui, id: egui::Id, title: &str, fold: Option<bool>, header: impl FnOnce(&mut Ui, bool) -> R, body: impl FnOnce(&mut Ui)) -> R {
+    let mut out = None;
+    card_full(ui, |ui| {
+        let Some(open) = fold else {
+            out = Some(title_row(ui, |ui| {
+                ui.label(theme::section_title(title));
+                header(ui, true)
+            }));
+            ui.add_space(theme::SP_1);
+            body(ui);
+            return;
+        };
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
+        let shown = state.is_open();
+        let mut toggle = false;
+        let mut head = state.show_header(ui, |ui| {
+            ui.set_min_height(ui.spacing().interact_size.y);
+            let title = ui.add(egui::Label::new(theme::section_title(title)).sense(egui::Sense::click()));
+            toggle = title.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            header(ui, shown)
+        });
+        if toggle {
+            head.toggle();
+        }
+        let (_, inner, _) = head.body_unindented(|ui| {
+            ui.add_space(theme::SP_1);
+            body(ui);
+        });
+        out = Some(inner.inner);
+    });
+    out.expect("the card always shows its title")
 }
 
 /// A card that fills the width, followed by the gap between cards.

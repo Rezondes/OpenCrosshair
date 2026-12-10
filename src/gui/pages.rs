@@ -7,7 +7,7 @@ use crate::input::{self, Capture};
 use crate::theme::{self, icon};
 use crate::sonar::Problem;
 use crate::{render, system};
-use eframe::egui::{self, Color32, Rect, RichText, Sense, TextureOptions, Ui, pos2, vec2};
+use eframe::egui::{self, AtomExt, Color32, Rect, RichText, Sense, TextureOptions, Ui, pos2, vec2};
 
 impl App {
     /// A row of a three-column key grid: label, key button, clear button.
@@ -25,7 +25,8 @@ impl App {
         // Several actions on one press stay allowed; the key shows in the warning color.
         let others = if listening { vec![] } else { target.sharing(&self.bound) };
         let text = if others.is_empty() { RichText::new(text) } else { RichText::new(text).color(theme::WARNING) };
-        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), text);
+        // The name, not the icon, is what gets cut when the button has a fixed width.
+        let label = (theme::icon_text(icon::KEYBOARD, theme::ICON_SIZE), text.atom_shrink(true));
         let button = egui::Button::new(label).selected(listening);
         let resp = match width {
             None => ui.add(button.min_size(vec2(220.0, 0.0))),
