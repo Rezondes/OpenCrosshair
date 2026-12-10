@@ -10,7 +10,7 @@ Crosshair overlay for Windows 10 (2004+) and 11, written in Rust. One portable e
 - Profiles: create, duplicate, delete, switch by hotkey or tray menu
 - Game profiles: bind a profile to a game exe, it activates when the game comes to the front; optionally show the overlay only while such a game is in front
 - Share codes (`OCH1:...`) to copy and paste crosshairs, plus JSON file import and export
-- Zoom lens around the screen center (hold or toggle, 1x to 10x)
+- Zoom lens around the screen center (hold or toggle, 1x to 10x); the crosshair is magnified with it, like a scope
 - Color inversion lens (hold or toggle), can be combined with zoom
 - Global hotkeys with Ctrl / Shift / Alt combos, mouse buttons (Mouse 4 / Mouse 5) and lone modifiers (e.g. Left Shift)
 - Tray icon: left click opens the settings, right click shows a menu (show crosshair, switch profile, quit)

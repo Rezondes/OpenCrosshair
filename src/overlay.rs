@@ -358,7 +358,12 @@ pub fn run(shared: Arc<Shared>) {
 
         // "Only in games" still shows the crosshair while it is being edited.
         let allowed = !cfg.only_in_games || in_game || settings_focused;
-        if !visible || !allowed {
+        let lenses_allowed = !cfg.only_in_games || in_game;
+        let zoom = (zoom_on && lenses_allowed).then_some(&cfg.zoom);
+        let invert = (invert_on && lenses_allowed).then_some(&cfg.invert);
+        // While zooming, the lens draws the crosshair magnified instead of this window.
+        let cross_in_lens = visible && allowed && zoom.is_some();
+        if !visible || !allowed || cross_in_lens {
             cross_win.hide();
             drawn = None;
         } else if drawn != Some((seen_rev, center)) {
@@ -367,9 +372,6 @@ pub fn run(shared: Arc<Shared>) {
             drawn = Some((seen_rev, center));
         }
 
-        let lenses_allowed = !cfg.only_in_games || in_game;
-        let zoom = (zoom_on && lenses_allowed).then_some(&cfg.zoom);
-        let invert = (invert_on && lenses_allowed).then_some(&cfg.invert);
         // Screen capture sees layered windows, so the lens would magnify our own crosshair.
         let exclude = cfg.hide_from_capture || zoom.is_some() || invert.is_some();
         if cross_excluded != Some(exclude) {
@@ -384,7 +386,7 @@ pub fn run(shared: Arc<Shared>) {
         let (cap_side, out_side) = render::lens_sizes(zoom, invert);
         let grab = capture.grab(center.0, center.1, cap_side);
         let mut out = Pixmap::new(out_side as u32, out_side as u32).expect("lens radius is clamped");
-        render::lenses(&mut out, grab, cap_side, zoom, invert);
+        render::lenses(&mut out, grab, cap_side, zoom, invert, cross_in_lens.then_some(&cross));
         let was_shown = lens_win.shown;
         lens_win.present(&out, center.0 - out_side / 2, center.1 - out_side / 2);
         if !was_shown {

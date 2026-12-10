@@ -2,7 +2,7 @@
 //! Output is tiny-skia's premultiplied RGBA.
 
 use crate::config::{Crosshair, DotShape, Lens, Outline, Rgba};
-use tiny_skia::{FilterQuality, FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
+use tiny_skia::{FilterQuality, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 fn paint(c: Rgba) -> Paint<'static> {
     let mut p = Paint::default();
@@ -119,7 +119,8 @@ pub fn crosshair(c: &Crosshair) -> Pixmap {
 
 /// Draws the active lenses around the middle pixel of `out`.
 /// `cap` is a BGRA screen grab of side `cap_side` with the screen center in its middle pixel.
-pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, invert: Option<&Lens>) {
+/// `cross` (from [`crosshair`]) is magnified into the zoom lens like the screen behind it.
+pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, invert: Option<&Lens>, cross: Option<&Pixmap>) {
     let side = out.width() as i32;
     let oc = side / 2;
     let cc = cap_side / 2;
@@ -152,11 +153,29 @@ pub fn lenses(out: &mut Pixmap, cap: &[u8], cap_side: i32, zoom: Option<&Lens>, 
             data[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     }
+    if let (Some(z), Some(cross)) = (zoom, cross) {
+        zoomed_crosshair(out, cross, z);
+    }
     for lens in [zoom, invert].into_iter().flatten().filter(|l| l.border > 0) {
         if let Some(p) = PathBuilder::from_circle(oc as f32 + 0.5, oc as f32 + 0.5, lens.radius as f32 + lens.border as f32 / 2.0) {
             out.stroke_path(&p, &paint(lens.border_color), &Stroke { width: lens.border as f32, ..Stroke::default() }, Transform::identity(), None);
         }
     }
+}
+
+/// Scales `cross` by the zoom factor around the lens center, clipped to the lens.
+/// Its middle pixel lands where the zoomed screen center does, so both line up.
+fn zoomed_crosshair(out: &mut Pixmap, cross: &Pixmap, zoom: &Lens) {
+    let c = out.width() as f32 / 2.0; // middle pixel's center, side is odd
+    let mut clip = Mask::new(out.width(), out.height()).expect("lens side > 0");
+    if let Some(circle) = PathBuilder::from_circle(c, c, zoom.radius as f32 + 0.5) {
+        clip.fill_path(&circle, FillRule::Winding, true, Transform::identity());
+    }
+    let half = cross.width() as f32 / 2.0;
+    let t = Transform::from_translate(-half, -half).post_scale(zoom.factor, zoom.factor).post_translate(c, c);
+    // Nearest keeps magnified pixels blocky, matching the zoomed screen.
+    let paint = PixmapPaint { quality: FilterQuality::Nearest, ..PixmapPaint::default() };
+    out.draw_pixmap(0, 0, cross.as_ref(), &paint, t, Some(&clip));
 }
 
 /// Screen pixels the lenses need around the center: (capture side, output side).
@@ -216,11 +235,33 @@ mod tests {
         let ci = ((cs / 2 * cs + cs / 2) * 4) as usize;
         cap[ci..ci + 3].copy_from_slice(&[255, 255, 255]);
         let mut out = Pixmap::new(os as u32, os as u32).unwrap();
-        lenses(&mut out, &cap, cs, Some(&cfg.zoom), Some(&cfg.invert));
+        lenses(&mut out, &cap, cs, Some(&cfg.zoom), Some(&cfg.invert), None);
         let m = os / 2;
         assert_eq!(px(&out, m, m), [0, 0, 0, 255], "zoomed white center, inverted");
         assert_eq!(px(&out, m + 1, m), [0, 0, 0, 255], "zoom 3x spreads the center pixel");
         assert_eq!(px(&out, m + 120, m), [100, 100, 100, 255], "zoom only, outside invert radius");
         assert_eq!(px(&out, 0, 0)[3], 0, "outside both lenses stays transparent");
+    }
+
+    #[test]
+    fn crosshair_is_zoomed_with_the_lens() {
+        let cfg = Config::default(); // zoom 3x, radius 150
+        let mut c = Crosshair::default();
+        c.lines.outline.enabled = false;
+        c.dot = crate::config::Dot { enabled: true, size: 1, color: [255, 0, 0, 255], ..Default::default() };
+        c.dot.outline.enabled = false;
+        let cross = crosshair(&c);
+        let (cs, os) = lens_sizes(Some(&cfg.zoom), None);
+        let cap = vec![100u8; (cs * cs * 4) as usize];
+        let mut out = Pixmap::new(os as u32, os as u32).unwrap();
+        lenses(&mut out, &cap, cs, Some(&cfg.zoom), None, Some(&cross));
+        let m = os / 2;
+        for d in -1..=1 {
+            assert_eq!(px(&out, m + d, m), [255, 0, 0, 255], "1 px dot becomes a 3x3 block, centered");
+        }
+        assert_eq!(px(&out, m + 2, m), [100, 100, 100, 255], "background next to the block");
+        // Right arm: gap 4 + length 8 at 3x covers about 11..35 px out, thickness 2 at 3x covers 6 rows.
+        assert_eq!(px(&out, m + 20, m), [0, 255, 0, 255], "arm is magnified");
+        assert_eq!(px(&out, m + 37, m), [100, 100, 100, 255], "arm ends at 3x its length");
     }
 }
